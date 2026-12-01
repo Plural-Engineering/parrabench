@@ -12,17 +12,40 @@ At the largest passing N, throughput is `N × 3,600 / slowest-copy seconds`, in 
 
 ## Run one replay
 
-From a clean checkout of the matching benchmark code, with Docker running, have the matching replay image available locally and set `BENCHMARK_IMAGE` to identify it. Use a trusted recording bundle. Run one copy and write its result to a new directory.
+From a clean checkout, use Docker and Python 3.10 or newer. Build the image before recording.
+
+```sh
+docker build -t parrabench:local .
+export BENCHMARK_IMAGE="$(docker image inspect --format '{{.Id}}' parrabench:local)"
+```
+
+Replay must use the same image that made the recording. For an existing bundle, set `BENCHMARK_IMAGE` to the image ID used to record it. With a trusted bundle, run one copy and write its result to a new directory.
 
 ```sh
 ./replay.sh --copies 1 ./recording-bundle ./replay-result
 ```
 
-Inspect `replay-result/result.json` for the strict match, completion, timeout, and OOM fields. Replay requires no model credential. This repository currently contains the README, and access to the runner and recordings is separate.
+Inspect `replay-result/result.json` for the strict match, completion, timeout, and OOM fields. Replay requires no model credential. Recordings are distributed separately.
+
+## Record
+
+Use a fresh bundle directory containing the workload's `base.tar` and `upstream-tests/`. Supply your own `CLAUDE_CODE_OAUTH_TOKEN` through the environment. The supervisor passes it to the recorder through the child process environment.
+
+```sh
+python3 -B record_claude_supervised.py ./recording-bundle ./recording-supervisor "$BENCHMARK_IMAGE"
+```
+
+Record only workloads you trust. The worker runs as root and can read `BENCHMARK_RELAY_KEY`, so agent code can consume the recorder's subscription quota without its calls being recorded. The forwarded-call count check catches accidental bypass only.
+
+## Claude configuration
+
+The runner records which workload version it used. Version 2 disables background tasks and caps Bash at 120 seconds through Claude Code settings. A managed hook can shorten a Bash call further as the worker approaches its 420-second deadline. The hook also runs during replay, so a slower host can hit a different timeout and fail the strict match. Treat that as a timing limit for this workload.
 
 ## Practice example
 
 In one Mac VM practice sweep, the Docker guest had about 3.8 GiB of RAM. At two copies, both replays matched. At four copies, the guest killed one copy's worker during its first attempt for running out of memory. That copy served 80 of the recording's 100 model calls, and the four-copy batch failed despite reaching evaluation. The recording included a 420-second worker timeout, so these are fidelity-only observations.
+
+The diagnostic timing special case in `compare.py` applies only to the unpublished first Claude recording.
 
 ## Status
 

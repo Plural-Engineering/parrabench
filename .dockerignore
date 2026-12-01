@@ -1,0 +1,9 @@
+**
+!Dockerfile
+!benchmark.py
+!claude-managed-settings.json
+!claude_worker_hook.py
+!record_proxy.py
+!replay_proxy.py
+!tasks.py
+!telemetry.py

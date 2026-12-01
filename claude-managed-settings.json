@@ -1,0 +1,8 @@
+{
+  "hooks": {
+    "PreToolUse": [{"hooks": [{"type": "command", "command": "python3 -B /benchmark/claude_worker_hook.py", "timeout": 2}]}],
+    "PostToolUse": [{"hooks": [{"type": "command", "command": "python3 -B /benchmark/claude_worker_hook.py", "timeout": 2}]}],
+    "PostToolUseFailure": [{"hooks": [{"type": "command", "command": "python3 -B /benchmark/claude_worker_hook.py", "timeout": 2}]}],
+    "PermissionDenied": [{"hooks": [{"type": "command", "command": "python3 -B /benchmark/claude_worker_hook.py", "timeout": 2}]}]
+  }
+}
