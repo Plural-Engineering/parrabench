@@ -1,0 +1,1038 @@
+{
+  "all_landing_trees_reproduced": false,
+  "all_replays_matched": false,
+  "batch_wall_seconds": 177.242,
+  "completed_copies": 8,
+  "container_oom_copies": 0,
+  "copies": 8,
+  "cpu_seconds": 568.122505,
+  "host": {
+    "machine": "Mac15,9",
+    "vcpu": 4,
+    "memory_bytes": 4093947904,
+    "architecture": "aarch64",
+    "kernel": "6.8.0-117-generic",
+    "storage": "Docker overlayfs",
+    "runtime": "Docker / Ubuntu 24.04.4 LTS / Mac VM",
+    "emulated": false
+  },
+  "host_oom_copies": 6,
+  "oom_killed": true,
+  "peak_sampled_resident_bytes": 3773870080,
+  "platform_image_id": "sha256:97b6f8cdff07d4d9ae44d6b9eef460890aec01b9baa1c55fd779097413c6da99",
+  "recorded_timeout_stream": null,
+  "recording_origin": "in-image",
+  "recording_sha256": "5da509613bb421d58c8cd3c1d78beb8cd2fbfe40d08950ee3dd3945d2bd036d3",
+  "replay_image": "sha256:97b6f8cdff07d4d9ae44d6b9eef460890aec01b9baa1c55fd779097413c6da99",
+  "start_skew_seconds": 0.071405,
+  "started_copies": 8,
+  "timed_out_copies": 0,
+  "timeout_mismatch_copies": 0,
+  "unknown_oom_copies": 0,
+  "wall_seconds_max": 177.733,
+  "wall_seconds_p50": 168.93099999999998,
+  "copy_timings": [
+    {
+      "wall_seconds": 170.936
+    },
+    {
+      "wall_seconds": 165.907
+    },
+    {
+      "wall_seconds": 167.564
+    },
+    {
+      "wall_seconds": 153.145
+    },
+    {
+      "wall_seconds": 165.679
+    },
+    {
+      "wall_seconds": 170.298
+    },
+    {
+      "wall_seconds": 177.444
+    },
+    {
+      "wall_seconds": 177.733
+    }
+  ],
+  "host_loadavg_before_batch": [
+    5.70556640625,
+    6.4482421875,
+    6.4716796875
+  ],
+  "slowdown": 6.2522601751855635,
+  "limit": "memory",
+  "copy_details": [
+    {
+      "copy": 1,
+      "divergence_count": 16,
+      "started_epoch": 1796265164.772726,
+      "worker_exit_counts": {
+        "-9": 1,
+        "0": 11
+      },
+      "model_calls": {
+        "expected": 87,
+        "served": 73,
+        "missing": 14,
+        "extra": 0,
+        "rejected": 0,
+        "delivery_errors": 0,
+        "length_divergences": 32,
+        "shape_divergences": 0
+      },
+      "final_tests": {
+        "tree": "d7f0cbdc84306ae3858752edf18e951139681e5d",
+        "build": 0,
+        "tests": 0,
+        "counts": {
+          "passed": 1991,
+          "skipped": 24,
+          "deselected": 31000,
+          "xfailed": 1
+        }
+      },
+      "landings": [
+        {
+          "task": "3728",
+          "status": "landed",
+          "tree": "38cf28ed21aae5eae95bd5951ff19d02dc9c80e0",
+          "build": 0,
+          "tests": 0,
+          "counts": {
+            "passed": 1698,
+            "skipped": 24,
+            "deselected": 31000,
+            "xfailed": 1
+          }
+        },
+        {
+          "task": "3677",
+          "status": "landed",
+          "tree": "6e5081cd8eebeb3797c791e19d1a1403ee21d078",
+          "build": 0,
+          "tests": 0,
+          "counts": {
+            "passed": 1797,
+            "skipped": 24,
+            "deselected": 31000,
+            "xfailed": 1
+          }
+        },
+        {
+          "task": "3739",
+          "status": "landed",
+          "tree": "8212ee0c4c4e753feb04e3817e0fb0afe6a8b239",
+          "build": 0,
+          "tests": 0,
+          "counts": {
+            "passed": 1801,
+            "skipped": 24,
+            "deselected": 31000,
+            "xfailed": 1
+          }
+        },
+        {
+          "task": "3678",
+          "status": "worker_failed"
+        },
+        {
+          "task": "3764",
+          "status": "landed",
+          "tree": "7b5f4d7b20c791f9084701378c8b06e778a58772",
+          "build": 0,
+          "tests": 0,
+          "counts": {
+            "passed": 1802,
+            "skipped": 24,
+            "deselected": 31000,
+            "xfailed": 1
+          }
+        },
+        {
+          "task": "3781",
+          "status": "landed",
+          "tree": "663f22a80fadfac1e87bb9df337d4b0bf9a3c3aa",
+          "build": 0,
+          "tests": 0,
+          "counts": {
+            "passed": 1804,
+            "skipped": 24,
+            "deselected": 31000,
+            "xfailed": 1
+          }
+        },
+        {
+          "task": "3681",
+          "status": "landed",
+          "tree": "34b3fd53915778aa9817e8114a98b2187eed7267",
+          "build": 0,
+          "tests": 0,
+          "counts": {
+            "passed": 1979,
+            "skipped": 24,
+            "deselected": 31000,
+            "xfailed": 1
+          }
+        },
+        {
+          "task": "3769",
+          "status": "landed",
+          "tree": "d7f0cbdc84306ae3858752edf18e951139681e5d",
+          "build": 0,
+          "tests": 0,
+          "counts": {
+            "passed": 1991,
+            "skipped": 24,
+            "deselected": 31000,
+            "xfailed": 1
+          }
+        }
+      ]
+    },
+    {
+      "copy": 2,
+      "divergence_count": 25,
+      "started_epoch": 1796265164.7739027,
+      "worker_exit_counts": {
+        "-9": 1,
+        "0": 9
+      },
+      "model_calls": {
+        "expected": 78,
+        "served": 77,
+        "missing": 1,
+        "extra": 0,
+        "rejected": 0,
+        "delivery_errors": 0,
+        "length_divergences": 38,
+        "shape_divergences": 12
+      },
+      "final_tests": {
+        "tree": "ae835677df99ab98542dd271b49f76d46032c2eb",
+        "build": 0,
+        "tests": 0,
+        "counts": {
+          "passed": 1974,
+          "skipped": 24,
+          "deselected": 31000,
+          "xfailed": 1
+        }
+      },
+      "landings": [
+        {
+          "task": "3728",
+          "status": "worker_failed"
+        },
+        {
+          "task": "3677",
+          "status": "landed",
+          "tree": "6121c32e07567c1b080cc9373bc9842d204b1105",
+          "build": 0,
+          "tests": 0,
+          "counts": {
+            "passed": 1784,
+            "skipped": 24,
+            "deselected": 31000,
+            "xfailed": 1
+          }
+        },
+        {
+          "task": "3739",
+          "status": "repair_failed"
+        },
+        {
+          "task": "3678",
+          "status": "repair_failed"
+        },
+        {
+          "task": "3764",
+          "status": "landed",
+          "tree": "796e243b841684cd6d235e2c1769426fc2e188a4",
+          "build": 0,
+          "tests": 0,
+          "counts": {
+            "passed": 1785,
+            "skipped": 24,
+            "deselected": 31000,
+            "xfailed": 1
+          }
+        },
+        {
+          "task": "3781",
+          "status": "landed",
+          "tree": "4f5f7419eb8505aa7ef0be8c9a4ea03f92a69ee2",
+          "build": 0,
+          "tests": 0,
+          "counts": {
+            "passed": 1787,
+            "skipped": 24,
+            "deselected": 31000,
+            "xfailed": 1
+          }
+        },
+        {
+          "task": "3681",
+          "status": "landed",
+          "tree": "6294a4cae797217421721e49a3f5374b19991af4",
+          "build": 0,
+          "tests": 0,
+          "counts": {
+            "passed": 1962,
+            "skipped": 24,
+            "deselected": 31000,
+            "xfailed": 1
+          }
+        },
+        {
+          "task": "3769",
+          "status": "landed",
+          "tree": "ae835677df99ab98542dd271b49f76d46032c2eb",
+          "build": 0,
+          "tests": 0,
+          "counts": {
+            "passed": 1974,
+            "skipped": 24,
+            "deselected": 31000,
+            "xfailed": 1
+          }
+        }
+      ]
+    },
+    {
+      "copy": 3,
+      "divergence_count": 20,
+      "started_epoch": 1796265164.7633119,
+      "worker_exit_counts": {
+        "-9": 1,
+        "0": 11
+      },
+      "model_calls": {
+        "expected": 86,
+        "served": 73,
+        "missing": 13,
+        "extra": 0,
+        "rejected": 0,
+        "delivery_errors": 0,
+        "length_divergences": 46,
+        "shape_divergences": 6
+      },
+      "final_tests": {
+        "tree": "61077e6804cc7a4f34ee43f2c20ee99cfc39c8c2",
+        "build": 0,
+        "tests": 0,
+        "counts": {
+          "passed": 1888,
+          "skipped": 24,
+          "deselected": 31000,
+          "xfailed": 1
+        }
+      },
+      "landings": [
+        {
+          "task": "3728",
+          "status": "landed",
+          "tree": "38cf28ed21aae5eae95bd5951ff19d02dc9c80e0",
+          "build": 0,
+          "tests": 0,
+          "counts": {
+            "passed": 1698,
+            "skipped": 24,
+            "deselected": 31000,
+            "xfailed": 1
+          }
+        },
+        {
+          "task": "3677",
+          "status": "worker_failed"
+        },
+        {
+          "task": "3739",
+          "status": "repair_failed"
+        },
+        {
+          "task": "3678",
+          "status": "repair_failed"
+        },
+        {
+          "task": "3764",
+          "status": "landed",
+          "tree": "86f9ed14a3ba5d7e55395da24da98fd426aeea53",
+          "build": 0,
+          "tests": 0,
+          "counts": {
+            "passed": 1699,
+            "skipped": 24,
+            "deselected": 31000,
+            "xfailed": 1
+          }
+        },
+        {
+          "task": "3781",
+          "status": "landed",
+          "tree": "eb8699385030139f9522a0221fbf5da9ce4bc6d6",
+          "build": 0,
+          "tests": 0,
+          "counts": {
+            "passed": 1701,
+            "skipped": 24,
+            "deselected": 31000,
+            "xfailed": 1
+          }
+        },
+        {
+          "task": "3681",
+          "status": "landed",
+          "tree": "4a48f59ba03dedf84155fe90dd46c521d2c2b670",
+          "build": 0,
+          "tests": 0,
+          "counts": {
+            "passed": 1876,
+            "skipped": 24,
+            "deselected": 31000,
+            "xfailed": 1
+          }
+        },
+        {
+          "task": "3769",
+          "status": "landed",
+          "tree": "61077e6804cc7a4f34ee43f2c20ee99cfc39c8c2",
+          "build": 0,
+          "tests": 0,
+          "counts": {
+            "passed": 1888,
+            "skipped": 24,
+            "deselected": 31000,
+            "xfailed": 1
+          }
+        }
+      ]
+    },
+    {
+      "copy": 4,
+      "divergence_count": 24,
+      "started_epoch": 1796265164.8094027,
+      "worker_exit_counts": {
+        "-9": 3,
+        "0": 7
+      },
+      "model_calls": {
+        "expected": 79,
+        "served": 52,
+        "missing": 27,
+        "extra": 0,
+        "rejected": 0,
+        "delivery_errors": 0,
+        "length_divergences": 40,
+        "shape_divergences": 3
+      },
+      "final_tests": {
+        "tree": "61077e6804cc7a4f34ee43f2c20ee99cfc39c8c2",
+        "build": 0,
+        "tests": 0,
+        "counts": {
+          "passed": 1888,
+          "skipped": 24,
+          "deselected": 31000,
+          "xfailed": 1
+        }
+      },
+      "landings": [
+        {
+          "task": "3728",
+          "status": "landed",
+          "tree": "38cf28ed21aae5eae95bd5951ff19d02dc9c80e0",
+          "build": 0,
+          "tests": 0,
+          "counts": {
+            "passed": 1698,
+            "skipped": 24,
+            "deselected": 31000,
+            "xfailed": 1
+          }
+        },
+        {
+          "task": "3677",
+          "status": "worker_failed"
+        },
+        {
+          "task": "3739",
+          "status": "worker_failed"
+        },
+        {
+          "task": "3678",
+          "status": "worker_failed"
+        },
+        {
+          "task": "3764",
+          "status": "landed",
+          "tree": "86f9ed14a3ba5d7e55395da24da98fd426aeea53",
+          "build": 0,
+          "tests": 0,
+          "counts": {
+            "passed": 1699,
+            "skipped": 24,
+            "deselected": 31000,
+            "xfailed": 1
+          }
+        },
+        {
+          "task": "3781",
+          "status": "landed",
+          "tree": "eb8699385030139f9522a0221fbf5da9ce4bc6d6",
+          "build": 0,
+          "tests": 0,
+          "counts": {
+            "passed": 1701,
+            "skipped": 24,
+            "deselected": 31000,
+            "xfailed": 1
+          }
+        },
+        {
+          "task": "3681",
+          "status": "landed",
+          "tree": "4a48f59ba03dedf84155fe90dd46c521d2c2b670",
+          "build": 0,
+          "tests": 0,
+          "counts": {
+            "passed": 1876,
+            "skipped": 24,
+            "deselected": 31000,
+            "xfailed": 1
+          }
+        },
+        {
+          "task": "3769",
+          "status": "landed",
+          "tree": "61077e6804cc7a4f34ee43f2c20ee99cfc39c8c2",
+          "build": 0,
+          "tests": 0,
+          "counts": {
+            "passed": 1888,
+            "skipped": 24,
+            "deselected": 31000,
+            "xfailed": 1
+          }
+        }
+      ]
+    },
+    {
+      "copy": 5,
+      "divergence_count": 20,
+      "started_epoch": 1796265164.7852142,
+      "worker_exit_counts": {
+        "-9": 2,
+        "0": 9
+      },
+      "model_calls": {
+        "expected": 83,
+        "served": 65,
+        "missing": 18,
+        "extra": 0,
+        "rejected": 0,
+        "delivery_errors": 0,
+        "length_divergences": 40,
+        "shape_divergences": 3
+      },
+      "final_tests": {
+        "tree": "402e98756ed260849478da3be2bedf4b592d8a3c",
+        "build": 0,
+        "tests": 0,
+        "counts": {
+          "passed": 1987,
+          "skipped": 24,
+          "deselected": 31000,
+          "xfailed": 1
+        }
+      },
+      "landings": [
+        {
+          "task": "3728",
+          "status": "landed",
+          "tree": "38cf28ed21aae5eae95bd5951ff19d02dc9c80e0",
+          "build": 0,
+          "tests": 0,
+          "counts": {
+            "passed": 1698,
+            "skipped": 24,
+            "deselected": 31000,
+            "xfailed": 1
+          }
+        },
+        {
+          "task": "3677",
+          "status": "landed",
+          "tree": "6e5081cd8eebeb3797c791e19d1a1403ee21d078",
+          "build": 0,
+          "tests": 0,
+          "counts": {
+            "passed": 1797,
+            "skipped": 24,
+            "deselected": 31000,
+            "xfailed": 1
+          }
+        },
+        {
+          "task": "3739",
+          "status": "worker_failed"
+        },
+        {
+          "task": "3678",
+          "status": "worker_failed"
+        },
+        {
+          "task": "3764",
+          "status": "landed",
+          "tree": "a9c344a41d044ca7e530d3f3547ec2e4c906aa42",
+          "build": 0,
+          "tests": 0,
+          "counts": {
+            "passed": 1798,
+            "skipped": 24,
+            "deselected": 31000,
+            "xfailed": 1
+          }
+        },
+        {
+          "task": "3781",
+          "status": "landed",
+          "tree": "62b71ac4eb06ac742f0b02295a3eed83b937dc59",
+          "build": 0,
+          "tests": 0,
+          "counts": {
+            "passed": 1800,
+            "skipped": 24,
+            "deselected": 31000,
+            "xfailed": 1
+          }
+        },
+        {
+          "task": "3681",
+          "status": "landed",
+          "tree": "2a1860cbe8fc9780156a3f3606ecdf8404b272cb",
+          "build": 0,
+          "tests": 0,
+          "counts": {
+            "passed": 1975,
+            "skipped": 24,
+            "deselected": 31000,
+            "xfailed": 1
+          }
+        },
+        {
+          "task": "3769",
+          "status": "landed",
+          "tree": "402e98756ed260849478da3be2bedf4b592d8a3c",
+          "build": 0,
+          "tests": 0,
+          "counts": {
+            "passed": 1987,
+            "skipped": 24,
+            "deselected": 31000,
+            "xfailed": 1
+          }
+        }
+      ]
+    },
+    {
+      "copy": 6,
+      "divergence_count": 16,
+      "started_epoch": 1796265164.7448232,
+      "worker_exit_counts": {
+        "-9": 1,
+        "0": 11
+      },
+      "model_calls": {
+        "expected": 87,
+        "served": 76,
+        "missing": 11,
+        "extra": 0,
+        "rejected": 0,
+        "delivery_errors": 0,
+        "length_divergences": 33,
+        "shape_divergences": 0
+      },
+      "final_tests": {
+        "tree": "d7f0cbdc84306ae3858752edf18e951139681e5d",
+        "build": 0,
+        "tests": 0,
+        "counts": {
+          "passed": 1991,
+          "skipped": 24,
+          "deselected": 31000,
+          "xfailed": 1
+        }
+      },
+      "landings": [
+        {
+          "task": "3728",
+          "status": "landed",
+          "tree": "38cf28ed21aae5eae95bd5951ff19d02dc9c80e0",
+          "build": 0,
+          "tests": 0,
+          "counts": {
+            "passed": 1698,
+            "skipped": 24,
+            "deselected": 31000,
+            "xfailed": 1
+          }
+        },
+        {
+          "task": "3677",
+          "status": "landed",
+          "tree": "6e5081cd8eebeb3797c791e19d1a1403ee21d078",
+          "build": 0,
+          "tests": 0,
+          "counts": {
+            "passed": 1797,
+            "skipped": 24,
+            "deselected": 31000,
+            "xfailed": 1
+          }
+        },
+        {
+          "task": "3739",
+          "status": "landed",
+          "tree": "8212ee0c4c4e753feb04e3817e0fb0afe6a8b239",
+          "build": 0,
+          "tests": 0,
+          "counts": {
+            "passed": 1801,
+            "skipped": 24,
+            "deselected": 31000,
+            "xfailed": 1
+          }
+        },
+        {
+          "task": "3678",
+          "status": "worker_failed"
+        },
+        {
+          "task": "3764",
+          "status": "landed",
+          "tree": "7b5f4d7b20c791f9084701378c8b06e778a58772",
+          "build": 0,
+          "tests": 0,
+          "counts": {
+            "passed": 1802,
+            "skipped": 24,
+            "deselected": 31000,
+            "xfailed": 1
+          }
+        },
+        {
+          "task": "3781",
+          "status": "landed",
+          "tree": "663f22a80fadfac1e87bb9df337d4b0bf9a3c3aa",
+          "build": 0,
+          "tests": 0,
+          "counts": {
+            "passed": 1804,
+            "skipped": 24,
+            "deselected": 31000,
+            "xfailed": 1
+          }
+        },
+        {
+          "task": "3681",
+          "status": "landed",
+          "tree": "34b3fd53915778aa9817e8114a98b2187eed7267",
+          "build": 0,
+          "tests": 0,
+          "counts": {
+            "passed": 1979,
+            "skipped": 24,
+            "deselected": 31000,
+            "xfailed": 1
+          }
+        },
+        {
+          "task": "3769",
+          "status": "landed",
+          "tree": "d7f0cbdc84306ae3858752edf18e951139681e5d",
+          "build": 0,
+          "tests": 0,
+          "counts": {
+            "passed": 1991,
+            "skipped": 24,
+            "deselected": 31000,
+            "xfailed": 1
+          }
+        }
+      ]
+    },
+    {
+      "copy": 7,
+      "divergence_count": 0,
+      "started_epoch": 1796265164.8162284,
+      "worker_exit_counts": {
+        "0": 13
+      },
+      "model_calls": {
+        "expected": 90,
+        "served": 90,
+        "missing": 0,
+        "extra": 0,
+        "rejected": 0,
+        "delivery_errors": 0,
+        "length_divergences": 2,
+        "shape_divergences": 0
+      },
+      "final_tests": {
+        "tree": "bdb23dbeb452a9d0cb67cfc8ae69cb48df872dc2",
+        "build": 0,
+        "tests": 0,
+        "counts": {
+          "passed": 1999,
+          "skipped": 24,
+          "deselected": 31000,
+          "xfailed": 1
+        }
+      },
+      "landings": [
+        {
+          "task": "3728",
+          "status": "landed",
+          "tree": "38cf28ed21aae5eae95bd5951ff19d02dc9c80e0",
+          "build": 0,
+          "tests": 0,
+          "counts": {
+            "passed": 1698,
+            "skipped": 24,
+            "deselected": 31000,
+            "xfailed": 1
+          }
+        },
+        {
+          "task": "3677",
+          "status": "landed",
+          "tree": "6e5081cd8eebeb3797c791e19d1a1403ee21d078",
+          "build": 0,
+          "tests": 0,
+          "counts": {
+            "passed": 1797,
+            "skipped": 24,
+            "deselected": 31000,
+            "xfailed": 1
+          }
+        },
+        {
+          "task": "3739",
+          "status": "landed",
+          "tree": "8212ee0c4c4e753feb04e3817e0fb0afe6a8b239",
+          "build": 0,
+          "tests": 0,
+          "counts": {
+            "passed": 1801,
+            "skipped": 24,
+            "deselected": 31000,
+            "xfailed": 1
+          }
+        },
+        {
+          "task": "3678",
+          "status": "landed",
+          "tree": "8adb782049095bfa9866980a50cab7a9421895ef",
+          "build": 0,
+          "tests": 0,
+          "counts": {
+            "passed": 1809,
+            "skipped": 24,
+            "deselected": 31000,
+            "xfailed": 1
+          }
+        },
+        {
+          "task": "3764",
+          "status": "landed",
+          "tree": "4d9bad7eac8acd7d1b908710f34dcd4c52cba901",
+          "build": 0,
+          "tests": 0,
+          "counts": {
+            "passed": 1810,
+            "skipped": 24,
+            "deselected": 31000,
+            "xfailed": 1
+          }
+        },
+        {
+          "task": "3781",
+          "status": "landed",
+          "tree": "d589506b82826cd64b1d46563f3849f00652135e",
+          "build": 0,
+          "tests": 0,
+          "counts": {
+            "passed": 1812,
+            "skipped": 24,
+            "deselected": 31000,
+            "xfailed": 1
+          }
+        },
+        {
+          "task": "3681",
+          "status": "landed",
+          "tree": "d9d0e7c567b2d00203ad309454a3b5da73d4829f",
+          "build": 0,
+          "tests": 0,
+          "counts": {
+            "passed": 1987,
+            "skipped": 24,
+            "deselected": 31000,
+            "xfailed": 1
+          }
+        },
+        {
+          "task": "3769",
+          "status": "landed",
+          "tree": "bdb23dbeb452a9d0cb67cfc8ae69cb48df872dc2",
+          "build": 0,
+          "tests": 0,
+          "counts": {
+            "passed": 1999,
+            "skipped": 24,
+            "deselected": 31000,
+            "xfailed": 1
+          }
+        }
+      ]
+    },
+    {
+      "copy": 8,
+      "divergence_count": 0,
+      "started_epoch": 1796265164.8049352,
+      "worker_exit_counts": {
+        "0": 13
+      },
+      "model_calls": {
+        "expected": 90,
+        "served": 90,
+        "missing": 0,
+        "extra": 0,
+        "rejected": 0,
+        "delivery_errors": 0,
+        "length_divergences": 2,
+        "shape_divergences": 0
+      },
+      "final_tests": {
+        "tree": "bdb23dbeb452a9d0cb67cfc8ae69cb48df872dc2",
+        "build": 0,
+        "tests": 0,
+        "counts": {
+          "passed": 1999,
+          "skipped": 24,
+          "deselected": 31000,
+          "xfailed": 1
+        }
+      },
+      "landings": [
+        {
+          "task": "3728",
+          "status": "landed",
+          "tree": "38cf28ed21aae5eae95bd5951ff19d02dc9c80e0",
+          "build": 0,
+          "tests": 0,
+          "counts": {
+            "passed": 1698,
+            "skipped": 24,
+            "deselected": 31000,
+            "xfailed": 1
+          }
+        },
+        {
+          "task": "3677",
+          "status": "landed",
+          "tree": "6e5081cd8eebeb3797c791e19d1a1403ee21d078",
+          "build": 0,
+          "tests": 0,
+          "counts": {
+            "passed": 1797,
+            "skipped": 24,
+            "deselected": 31000,
+            "xfailed": 1
+          }
+        },
+        {
+          "task": "3739",
+          "status": "landed",
+          "tree": "8212ee0c4c4e753feb04e3817e0fb0afe6a8b239",
+          "build": 0,
+          "tests": 0,
+          "counts": {
+            "passed": 1801,
+            "skipped": 24,
+            "deselected": 31000,
+            "xfailed": 1
+          }
+        },
+        {
+          "task": "3678",
+          "status": "landed",
+          "tree": "8adb782049095bfa9866980a50cab7a9421895ef",
+          "build": 0,
+          "tests": 0,
+          "counts": {
+            "passed": 1809,
+            "skipped": 24,
+            "deselected": 31000,
+            "xfailed": 1
+          }
+        },
+        {
+          "task": "3764",
+          "status": "landed",
+          "tree": "4d9bad7eac8acd7d1b908710f34dcd4c52cba901",
+          "build": 0,
+          "tests": 0,
+          "counts": {
+            "passed": 1810,
+            "skipped": 24,
+            "deselected": 31000,
+            "xfailed": 1
+          }
+        },
+        {
+          "task": "3781",
+          "status": "landed",
+          "tree": "d589506b82826cd64b1d46563f3849f00652135e",
+          "build": 0,
+          "tests": 0,
+          "counts": {
+            "passed": 1812,
+            "skipped": 24,
+            "deselected": 31000,
+            "xfailed": 1
+          }
+        },
+        {
+          "task": "3681",
+          "status": "landed",
+          "tree": "d9d0e7c567b2d00203ad309454a3b5da73d4829f",
+          "build": 0,
+          "tests": 0,
+          "counts": {
+            "passed": 1987,
+            "skipped": 24,
+            "deselected": 31000,
+            "xfailed": 1
+          }
+        },
+        {
+          "task": "3769",
+          "status": "landed",
+          "tree": "bdb23dbeb452a9d0cb67cfc8ae69cb48df872dc2",
+          "build": 0,
+          "tests": 0,
+          "counts": {
+            "passed": 1999,
+            "skipped": 24,
+            "deselected": 31000,
+            "xfailed": 1
+          }
+        }
+      ]
+    }
+  ]
+}

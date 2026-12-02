@@ -1,0 +1,25 @@
+{
+  "benchmark_version": 2,
+  "base": "8dd4d60eb5ad4532abdd9b2809a7d9e2aa679b87",
+  "cli": "claude",
+  "model": "haiku",
+  "claude_max_turns": 24,
+  "record_image": "sha256:97b6f8cdff07d4d9ae44d6b9eef460890aec01b9baa1c55fd779097413c6da99",
+  "source": "https://github.com/pallets/click",
+  "version": "2.1.332",
+  "workload_sha256": "17e4903564916b75620a185ffb50c78df196129f1183902b5f2b5721c25e9e89",
+  "claude_model_id": "claude-haiku-5-5",
+  "recording_sha256": "5da509613bb421d58c8cd3c1d78beb8cd2fbfe40d08950ee3dd3945d2bd036d3",
+  "started_epoch": 1796263885.4234908,
+  "recorded_model_calls": 90,
+  "recorded_request_bytes": 5109629,
+  "recorded_response_bytes": 1246210,
+  "file_count": 367,
+  "total_bytes": 8351873,
+  "component_bytes": {
+    "base.tar": 1679360,
+    "upstream-tests": 28018,
+    "streams": 6411183,
+    "manifest.json": 11219
+  }
+}

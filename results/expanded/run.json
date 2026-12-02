@@ -1,0 +1,56 @@
+{
+  "run_date_pacific": "2026-12-02",
+  "mac": {
+    "model": "MacBook Pro (Mac15,9)",
+    "chip": "Apple M3 Max",
+    "cpu_cores": 16,
+    "memory_gib": 48,
+    "macos_version": "26.6",
+    "macos_build": "25G5028f"
+  },
+  "runtime": {
+    "colima": "0.10.3",
+    "backend": "Apple Virtualization (VZ)",
+    "mount": "VirtioFS",
+    "docker_engine": "29.5.2",
+    "guest_os": "Ubuntu 24.04.4 LTS"
+  },
+  "vm_memory_configured_gib": 36,
+  "host": {
+    "machine": "Mac15,9",
+    "vcpu": 10,
+    "memory_bytes": 37753864192,
+    "architecture": "aarch64",
+    "kernel": "6.8.0-117-generic",
+    "storage": "Docker overlayfs",
+    "runtime": "Docker / Ubuntu 24.04.4 LTS / Mac VM",
+    "emulated": false
+  },
+  "production_services": "same Mac, separate VM",
+  "recording_manifest": "../recording.json",
+  "recording_sha256": "5da509613bb421d58c8cd3c1d78beb8cd2fbfe40d08950ee3dd3945d2bd036d3",
+  "replay_image": "sha256:97b6f8cdff07d4d9ae44d6b9eef460890aec01b9baa1c55fd779097413c6da99",
+  "benchmark_version": 2,
+  "claude_model_id": "claude-haiku-5-5",
+  "sweeps": 1,
+  "batches_per_step": 1,
+  "max_slowdown": 2,
+  "strict_replay": "strict-replay.json",
+  "steps_in_run_order": [
+    "n-1.json",
+    "n-2.json",
+    "n-4.json",
+    "n-8.json",
+    "n-16.json",
+    "n-12.json",
+    "n-10.json",
+    "n-11.json"
+  ],
+  "single_copy_seconds": 29.614,
+  "largest_passing_copies": 10,
+  "first_failing_copies": 11,
+  "slowest_passing_copy_seconds": 58.668,
+  "slowdown_at_largest_passing_batch": 1.981090024988181,
+  "swarms_per_hour": 613.6224176723256,
+  "swarms_per_hour_per_vcpu": 61.36224176723256
+}

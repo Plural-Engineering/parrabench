@@ -1,31 +1,60 @@
 # Parrabench
 
-Parrabench measures how many coding-agent swarms one machine can run at once. It takes one recorded swarm and replays it in N independent copies that start together. Each copy runs the agent CLI, its tools, tests, and Git integration locally. The replay serves the recorded model responses inside the container, so it runs offline and measures the machine without depending on a live model endpoint.
+Parrabench measures coding-agent swarm throughput across machines, VM sizes, and container runtimes by replaying the same recorded work offline. The first results compare two Colima VM sizes on one Mac. The score measures completed work per hour with fixed model replies and agent decisions.
 
-## What passes
+## Apple M3 Max results
 
-Every copy must finish and reproduce the recorded model calls, worker exits, landed Git trees, and test results. A missing or extra call, an incomplete copy, or an out-of-memory kill fails the batch. The slowest copy must also finish within twice that machine’s clean single-copy time. A replay can faithfully reproduce a recorded timeout and still be ineligible for hardware scoring.
+| Run data | Runtime | vCPUs / RAM | Workload | Passing copies | Slowest copy | Swarms/hour | Swarms/hour/vCPU | First failure |
+|---|---|---|---|---:|---:|---:|---:|---|
+| [Baseline](results/baseline/run.json) | Colima 0.10.3 / Docker 29.5.2 | 4 / 4 GiB | Configured Claude Code + Haiku 5.5 (24 max turns) | 4 | 48.380 s | 298 | 74.4 | 5, guest out of memory |
+| [Expanded](results/expanded/run.json) | Colima 0.10.3 / Docker 29.5.2 | 10 / 36 GiB | Configured Claude Code + Haiku 5.5 (24 max turns) | 10 | 58.668 s | 614 | 61.4 | 11, over 2× single-copy time |
 
-## Score
+Each row is one sweep with one timed batch per concurrency and no repeats. The 10-copy batch passed at 1.98× the single-copy time against a 2× limit. A rerun could move the boundary by a copy in either direction.
 
-At the largest passing N, throughput is `N × 3,600 / slowest-copy seconds`, in swarms per hour. The relative score divides that throughput by the completed reference run on a `c7g.xlarge`, which defines **1.00×** for the same recording and replay image. There is no fixed concurrency ceiling. If the budget stops a sweep before it finds the limit, the largest measured passing batch gives an **at least** score. A relative score requires a completed reference.
+## Test parameters
+
+| Parameter | Value |
+|---|---|
+| Date | Both sweeps ran December 2, 2026 (Pacific time) |
+| Host | MacBook Pro (Mac15,9), Apple M3 Max, 16 cores, 48 GiB, macOS 26.6 (25G5028f) |
+| Runtime | Colima 0.10.3, Docker 29.5.2, Apple Virtualization, VirtioFS |
+| Guest | Ubuntu 24.04.4 LTS ARM64, Linux `6.8.0-117-generic` |
+| VM allocations | Baseline 4 vCPUs / 4 GiB (3.81 GiB visible), expanded 10 vCPUs / 36 GiB (35.16 GiB visible) |
+| Configured workload | Parrabench workload v2. Claude Code 2.1.332, Haiku 5.5 (`claude-haiku-5-5`), 24 max turns, background tasks off, 120 s Bash cap, 420 s worker deadline |
+| Recording | `5da509613bb421d58c8cd3c1d78beb8cd2fbfe40d08950ee3dd3945d2bd036d3` ([manifest](results/recording.json)) |
+| Image | `sha256:97b6f8cdff07d4d9ae44d6b9eef460890aec01b9baa1c55fd779097413c6da99` |
+| Sweep | Double concurrency until failure, then bisect to adjacent passing and failing sizes. One sweep per VM, plus a separate strict single-copy check. |
+| Pass rule | Every copy completes and matches the recording, with no timeouts or OOM kills for scored runs. The slowest copy takes at most 2× the configuration’s single-copy sweep time (28.427 s baseline, 29.614 s expanded). |
+| Other host load | Production services shared the Mac in a separate VM. The one-minute host load before batches was 5.5–9.8 for the baseline and 5.0–16.5 for the expanded VM. |
+
+## How the data was produced
+
+- We recorded one live run on the Mac using the operator’s Claude subscription. Four agents worked at a time across two waves on the public Click repository, and a proxy saved all 90 model replies. We configured Claude Code after an earlier recording stalled. [Click source](https://github.com/pallets/click)
+- Both VMs replayed the same replies offline and ran the tools, builds, tests, and Git operations locally. Each VM first passed strict replay with one copy. Every scored copy matched the recorded call counts, landed trees, tests, and worker exits. The linked JSON contains the batch measurements and replay checks.
+- The recording contains saved request bodies and model replies. Its credential scan found no credentials. The recordings remain private while we verify the vendor’s terms for automated use and recording distribution.
+
+## Why this score
+
+- Fixed replies remove live model latency and rate limits. Strict replay checks establish that the timed copies completed the same work.
+- At the largest passing batch size, `N × 3,600 / slowest-copy seconds` gives swarms per hour. The slowest copy determines when the batch finishes. A sweep that stops before finding the boundary reports a lower bound.
+- Throughput per vCPU divides by the allocated vCPUs. The comparison tool requires a completed `c7g.xlarge` reference for the same recording and image to report a relative score. These runs report absolute throughput while that reference is pending. A different workload may rank configurations differently. [Scoring code](src/compare.py)
 
 ## Run one replay
 
-From a clean checkout, use Docker and Python 3.10 or newer. Build the image before recording.
+From a clean checkout, use Docker and Python 3.10 or newer. Build a local image for a new recording.
 
 ```sh
 docker build -f docker/Dockerfile -t parrabench:local .
 export BENCHMARK_IMAGE="$(docker image inspect --format '{{.Id}}' parrabench:local)"
 ```
 
-Replay must use the same image that made the recording. For an existing bundle, set `BENCHMARK_IMAGE` to the image ID used to record it. With a trusted bundle, run one copy and write its result to a new directory.
+Replay must use the same image that made the recording. Set `BENCHMARK_IMAGE` to the image ID used to record an existing bundle. Use the measured image ID above for the published runs, since a rebuild can produce a different image ID. With a trusted bundle, run one copy and write its result to a new directory.
 
 ```sh
 ./src/replay.sh --copies 1 ./recording-bundle ./replay-result
 ```
 
-Inspect `replay-result/result.json` for the strict match, completion, timeout, and OOM fields. Replay requires no model credential. Recordings are distributed separately.
+Inspect `replay-result/result.json` for the strict match, completion, timeout, and OOM fields. Replay requires no model credential.
 
 ## Run tests
 
@@ -46,13 +75,3 @@ Record only workloads you trust. The worker runs as root and can read `BENCHMARK
 ## Claude configuration
 
 The runner records which workload version it used. Version 2 disables background tasks and caps Bash at 120 seconds through Claude Code settings. A managed hook can shorten a Bash call further as the worker approaches its 420-second deadline. The hook also runs during replay, so a slower host can hit a different timeout and fail the strict match. Treat that as a timing limit for this workload.
-
-## Practice example
-
-In one Mac VM practice sweep, the Docker guest had about 3.8 GiB of RAM. At two copies, both replays matched. At four copies, the guest killed one copy's worker during its first attempt for running out of memory. That copy served 80 of the recording's 100 model calls, and the four-copy batch failed despite reaching evaluation. The recording included a 420-second worker timeout, so these are fidelity-only observations.
-
-The diagnostic timing special case in [compare.py](src/compare.py) applies only to the unpublished first Claude recording.
-
-## Status
-
-Hardware scores are pending. AWS throughput and prices are unverified. The benchmark results so far cover a Claude swarm only. Codex benchmarking is still pending. Recordings are unpublished while we check the vendors’ terms for distributing them.

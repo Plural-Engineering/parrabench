@@ -1,0 +1,183 @@
+{
+  "all_landing_trees_reproduced": true,
+  "all_replays_matched": true,
+  "batch_wall_seconds": 29.771,
+  "completed_copies": 1,
+  "container_oom_copies": 0,
+  "copies": 1,
+  "cpu_seconds": 43.214085,
+  "host": {
+    "machine": "Mac15,9",
+    "vcpu": 10,
+    "memory_bytes": 37753864192,
+    "architecture": "aarch64",
+    "kernel": "6.8.0-117-generic",
+    "storage": "Docker overlayfs",
+    "runtime": "Docker / Ubuntu 24.04.4 LTS / Mac VM",
+    "emulated": false
+  },
+  "host_oom_copies": 0,
+  "oom_killed": false,
+  "peak_sampled_resident_bytes": 925020160,
+  "platform_image_id": "sha256:97b6f8cdff07d4d9ae44d6b9eef460890aec01b9baa1c55fd779097413c6da99",
+  "recorded_timeout_stream": null,
+  "recording_origin": "in-image",
+  "recording_sha256": "5da509613bb421d58c8cd3c1d78beb8cd2fbfe40d08950ee3dd3945d2bd036d3",
+  "replay_image": "sha256:97b6f8cdff07d4d9ae44d6b9eef460890aec01b9baa1c55fd779097413c6da99",
+  "start_skew_seconds": 0.0,
+  "started_copies": 1,
+  "timed_out_copies": 0,
+  "timeout_mismatch_copies": 0,
+  "unknown_oom_copies": 0,
+  "wall_seconds_max": 29.614,
+  "wall_seconds_p50": 29.614,
+  "copy_timings": [
+    {
+      "wall_seconds": 29.614
+    }
+  ],
+  "host_loadavg_before_batch": [
+    4.9912109375,
+    6.833984375,
+    6.84423828125
+  ],
+  "slowdown": 1.0,
+  "limit": null,
+  "copy_details": [
+    {
+      "copy": 1,
+      "divergence_count": 0,
+      "started_epoch": 1796265579.3022022,
+      "worker_exit_counts": {
+        "0": 13
+      },
+      "model_calls": {
+        "expected": 90,
+        "served": 90,
+        "missing": 0,
+        "extra": 0,
+        "rejected": 0,
+        "delivery_errors": 0,
+        "length_divergences": 1,
+        "shape_divergences": 0
+      },
+      "final_tests": {
+        "tree": "bdb23dbeb452a9d0cb67cfc8ae69cb48df872dc2",
+        "build": 0,
+        "tests": 0,
+        "counts": {
+          "passed": 1999,
+          "skipped": 24,
+          "deselected": 31000,
+          "xfailed": 1
+        }
+      },
+      "landings": [
+        {
+          "task": "3728",
+          "status": "landed",
+          "tree": "38cf28ed21aae5eae95bd5951ff19d02dc9c80e0",
+          "build": 0,
+          "tests": 0,
+          "counts": {
+            "passed": 1698,
+            "skipped": 24,
+            "deselected": 31000,
+            "xfailed": 1
+          }
+        },
+        {
+          "task": "3677",
+          "status": "landed",
+          "tree": "6e5081cd8eebeb3797c791e19d1a1403ee21d078",
+          "build": 0,
+          "tests": 0,
+          "counts": {
+            "passed": 1797,
+            "skipped": 24,
+            "deselected": 31000,
+            "xfailed": 1
+          }
+        },
+        {
+          "task": "3739",
+          "status": "landed",
+          "tree": "8212ee0c4c4e753feb04e3817e0fb0afe6a8b239",
+          "build": 0,
+          "tests": 0,
+          "counts": {
+            "passed": 1801,
+            "skipped": 24,
+            "deselected": 31000,
+            "xfailed": 1
+          }
+        },
+        {
+          "task": "3678",
+          "status": "landed",
+          "tree": "8adb782049095bfa9866980a50cab7a9421895ef",
+          "build": 0,
+          "tests": 0,
+          "counts": {
+            "passed": 1809,
+            "skipped": 24,
+            "deselected": 31000,
+            "xfailed": 1
+          }
+        },
+        {
+          "task": "3764",
+          "status": "landed",
+          "tree": "4d9bad7eac8acd7d1b908710f34dcd4c52cba901",
+          "build": 0,
+          "tests": 0,
+          "counts": {
+            "passed": 1810,
+            "skipped": 24,
+            "deselected": 31000,
+            "xfailed": 1
+          }
+        },
+        {
+          "task": "3781",
+          "status": "landed",
+          "tree": "d589506b82826cd64b1d46563f3849f00652135e",
+          "build": 0,
+          "tests": 0,
+          "counts": {
+            "passed": 1812,
+            "skipped": 24,
+            "deselected": 31000,
+            "xfailed": 1
+          }
+        },
+        {
+          "task": "3681",
+          "status": "landed",
+          "tree": "d9d0e7c567b2d00203ad309454a3b5da73d4829f",
+          "build": 0,
+          "tests": 0,
+          "counts": {
+            "passed": 1987,
+            "skipped": 24,
+            "deselected": 31000,
+            "xfailed": 1
+          }
+        },
+        {
+          "task": "3769",
+          "status": "landed",
+          "tree": "bdb23dbeb452a9d0cb67cfc8ae69cb48df872dc2",
+          "build": 0,
+          "tests": 0,
+          "counts": {
+            "passed": 1999,
+            "skipped": 24,
+            "deselected": 31000,
+            "xfailed": 1
+          }
+        }
+      ]
+    }
+  ]
+}
