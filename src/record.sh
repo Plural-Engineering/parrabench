@@ -36,7 +36,7 @@ case "$cli" in
 esac
 
 if ! docker image inspect "$image" >/dev/null 2>&1; then
-    docker build -t "$image" "$code_dir"
+    docker build -f "$code_dir/../docker/Dockerfile" -t "$image" "$code_dir/.."
 fi
 image_id=$(docker image inspect --format '{{.Id}}' "$image")
 image_platform=$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")

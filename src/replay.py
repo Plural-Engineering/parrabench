@@ -234,7 +234,8 @@ def main():
     recording_origin = classify_recording(manifest)
     image = os.getenv("BENCHMARK_IMAGE", "swarm-benchmark:recording-count")
     if docker("image", "inspect", image, check=False, capture=True).returncode:
-        docker("build", "-t", image, str(Path(__file__).resolve().parent))
+        root = Path(__file__).resolve().parents[1]
+        docker("build", "-f", str(root / "docker/Dockerfile"), "-t", image, str(root))
     image_id, image_platform = docker("image", "inspect", "--format",
                                      "{{.Id}} {{.Os}}/{{.Architecture}}", image,
                                      capture=True).stdout.split()
