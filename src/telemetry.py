@@ -18,12 +18,27 @@ def keyed(path):
             (line.split() for line in path.read_text().splitlines())}
 
 
-def io_bytes():
+def io_bytes(cgroup=CGROUP):
     totals = Counter()
-    for line in (CGROUP / "io.stat").read_text().splitlines():
+    for line in (cgroup / "io.stat").read_text().splitlines():
         totals.update({key: int(value) for key, value in
                        (item.split("=") for item in line.split()[1:])})
     return totals["rbytes"], totals["wbytes"]
+
+
+def cgroup_readers(cgroup):
+    def resident():
+        stat = keyed(cgroup / "memory.stat")
+        return stat["anon"] + stat["shmem"]
+
+    return {
+        "cpu_usec": lambda: keyed(cgroup / "cpu.stat")["usage_usec"],
+        "resident_bytes": resident,
+        "charged_bytes": lambda: int((cgroup / "memory.current").read_text()),
+        "charged_peak_bytes": lambda: int((cgroup / "memory.peak").read_text()),
+        "disk_bytes": lambda: io_bytes(cgroup),
+        "oom_kills": lambda: keyed(cgroup / "memory.events")["oom_kill"],
+    }
 
 
 def network():
@@ -80,19 +95,7 @@ class Telemetry:
         values = {"elapsed": time.monotonic() - self.started, "kind": kind,
                   "phases": sorted(self.active)}
 
-        def resident():
-            stat = keyed(CGROUP / "memory.stat")
-            return stat["anon"] + stat["shmem"]
-
-        for field, read in {
-            "cpu_usec": lambda: keyed(CGROUP / "cpu.stat")["usage_usec"],
-            "resident_bytes": resident,
-            "charged_bytes": lambda: int((CGROUP / "memory.current").read_text()),
-            "charged_peak_bytes": lambda: int((CGROUP / "memory.peak").read_text()),
-            "disk_bytes": io_bytes,
-            "oom_kills": lambda: keyed(CGROUP / "memory.events")["oom_kill"],
-            "network_bytes": network,
-        }.items():
+        for field, read in {**cgroup_readers(CGROUP), "network_bytes": network}.items():
             try:
                 values[field] = read()
             except (OSError, ValueError, KeyError, IndexError) as error:

@@ -114,10 +114,14 @@ python3 src/fleet_verify.py controls
 ```
 
 The controls and the generated fixture exercise isolation, scope,
-compare-and-set, and freshness through the same replay runner. Two additional
-witness sandboxes supply coverage even when the measured fleet has one agent.
+compare-and-set, and freshness through the same replay runner. A peer fallback and one scope witness per
+employee group supply isolation coverage even at fleet size one. Their negative
+access probes inform the isolation gate independently of latency percentiles.
 The Docker adapter shares immutable image layers across matching snapshots,
 and each sandbox has its own writable layer and persistent tool process.
+A separate read-only collector samples resident and charged memory, CPU,
+and I/O counters from the sandbox and database cgroups. I/O counters
+describe traffic. They do not measure physical storage footprint.
 
 ### Validate a source-backed workload
 
@@ -141,7 +145,11 @@ labels. Keep local plans and bundle caches with their applicable notices.
 
 `src/fleet_sweep.py` tests steady and startup at each size, doubles until the
 first failure, and bisects to adjacent sizes. By default it requires three
-passing repetitions at a size and uses 20-minute measurement windows. Supply
-the unloaded F=1 task-cycle time with `--unloaded-cycle-seconds`. A sweep that
+passing repetitions at a size and uses 20-minute measurement windows. The sweep records a sequential F=1 calibration to
+set the offered rate. A sweep that
 reaches its configured ceiling reports a lower bound. The evidence bundles
 contain the raw measurements needed to recompute each result.
+
+Use `--hotspot` to change Zipf skew on shared reads and `--fanout` to change
+the number of dedicated peers reading each published finding. The runner logs
+acknowledgement-to-observation latency for these consumers.

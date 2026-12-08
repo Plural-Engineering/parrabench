@@ -3,6 +3,7 @@ from threading import Barrier
 import unittest
 from unittest.mock import patch
 
+from fleet_adapter import Reply
 from fleet_controls import NullAdapter
 from fleet_runner import instantiate, recompute, replay, schedule
 from fleet_score import NS, score
@@ -73,6 +74,70 @@ class FleetTest(unittest.TestCase):
             adapter.close()
         self.assertEqual(len(evidence["events"]), fleet)
         self.assertTrue(all(row["status"] == "ok" for row in evidence["events"]))
+
+    def test_sequential_steps_start_at_dependency_completion(self):
+        plan = fixture(bound_seconds=0)
+        next(step for step in plan["steps"] if step["id"] == "fresh-check")["fanout"] = True
+        adapter = NullAdapter()
+        adapter.org_setup([], plan["memory_seed"], plan)
+        try:
+            evidence = asyncio.run(replay(adapter, plan, fleet=1, seed=1, scenario="steady",
+                                          warmup=0, duration=.4, rate=0.000001, fanout=3))
+        finally:
+            adapter.close()
+        events = {event["step"]: event for event in evidence["events"]}
+        self.assertEqual(events["employee-secret"]["scheduled_ns"], events["leak"]["completed_ns"])
+        fanout = [event for name, event in events.items() if name.startswith("fresh-check-")]
+        self.assertEqual(len({event["agent"] for event in fanout}), 3)
+        self.assertEqual(recompute(evidence)["checks"]["fresh"], 3)
+
+    def test_no_op_private_writes_fail_correctness(self):
+        plan = fixture(bound_seconds=0)
+
+        class MissingWrites(NullAdapter):
+            def execute(self, agent, operation):
+                if operation.name == "write":
+                    return Reply()
+                return super().execute(agent, operation)
+
+        adapter = MissingWrites()
+        adapter.org_setup([], plan["memory_seed"], plan)
+        try:
+            evidence = asyncio.run(replay(adapter, plan, fleet=1, seed=1, scenario="steady",
+                                          warmup=0, duration=.4, rate=0.000001))
+        finally:
+            adapter.close()
+        result = recompute(evidence)
+        self.assertFalse(result["gates"]["correct"])
+        self.assertEqual(result["failure_operations"]["correct"], ["read"])
+
+    def test_scope_witnesses_are_sharded_and_excluded_from_latency(self):
+        plan = fixture(bound_seconds=0)
+        plan["agents_per_employee"] = 2
+        adapter = NullAdapter()
+        adapter.org_setup([], plan["memory_seed"], plan)
+        try:
+            with patch("fleet_runner.schedule", return_value=[0] * 4):
+                evidence = asyncio.run(replay(adapter, plan, fleet=4, seed=0, scenario="steady",
+                                              warmup=0, duration=.4, rate=1))
+        finally:
+            adapter.close()
+        scope = [event for event in evidence["events"] if event["step"] == "employee-check"]
+        self.assertEqual(evidence["manifest"]["probe_sandboxes"], 4)
+        self.assertEqual({agent: sum(row["agent"] == agent for row in scope)
+                          for agent in {row["agent"] for row in scope}},
+                         {"probe-stranger-employee-0": 2, "probe-stranger-employee-1": 2})
+        checks = [event for event in evidence["events"]
+                  if event["step"] in {"employee-check", "team-check", "leak"}]
+        self.assertEqual(len(checks), 12)
+        for event in checks:
+            self.assertFalse(event["measure"])
+            event["completed_ns"] += 9 * NS
+            event["adapter_queue_ns"] += 9 * NS
+        result = recompute(evidence)
+        self.assertEqual(result["checks"]["private edits"], 12)
+        self.assertLess(result["operations"]["mem_get"]["p99_ns"], NS)
+        self.assertLess(result["queue_p99_ns"], NS)
 
     def test_sweep_brackets_failure_and_distinguishes_a_ceiling(self):
         tried = []

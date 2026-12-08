@@ -8,29 +8,12 @@ import statistics
 import subprocess
 import sys
 
+from capacity import bracket
+from fleet_score import NS
 from fleet_runner import canonical, recompute
 
 
 SCENARIOS = ("steady", "startup")
-
-
-def bracket(trial, limit):
-    """Double to the first failure, then bisect to adjacent sizes."""
-    passing, failing, size = 0, None, 1
-    while True:
-        if trial(size):
-            passing = size
-        else:
-            failing = size
-        if failing is None:
-            if passing == limit:
-                break
-            size = min(limit, 2 * passing)
-        elif failing == passing + 1:
-            break
-        else:
-            size = (passing + failing) // 2
-    return {"largest_passing": passing, "smallest_failing": failing}
 
 
 def summarize(values):
@@ -42,35 +25,46 @@ def sweep(args):
     runner = Path(__file__).with_name("fleet_runner.py")
     results = {}
 
+    def run(name, fleet, scenario, rate, *, calibration=0):
+        output = args.output / name
+        command = [
+            sys.executable, "-B", str(runner), str(args.plan), str(output),
+            "--tool-image", args.tool_image, "--postgres-image", args.postgres_image,
+            "--fleet", str(fleet), "--scenario", scenario, "--seed", str(args.seed),
+            "--duration", str(args.duration), "--hotspot", str(args.hotspot),
+            "--fanout", str(args.fanout), "--rate", str(rate),
+        ]
+        if calibration:
+            command += ["--warmup", "0", "--calibration-tasks", str(calibration)]
+        elif scenario == "steady":
+            command += ["--warmup", str(args.warmup)]
+        if args.budget_dollars_per_hour is not None:
+            command += ["--budget-dollars-per-hour", str(args.budget_dollars_per_hour)]
+        completed = subprocess.run(command)
+        if not output.is_file():
+            raise RuntimeError(f"Run aborted at F={fleet} in {scenario}, exit {completed.returncode}")
+        data = output.read_bytes()
+        bundle = json.loads(data)
+        card = recompute(bundle)
+        if card != bundle["result"] or completed.returncode != int(not card["passed"]):
+            raise ValueError(f"Runner and recompute disagree for {output}")
+        if not card["measurement_valid"]:
+            raise RuntimeError(f"Load generator invalidated {output}: {card['measurement_invalid_reasons']}")
+        return bundle, {"file": output.name, "sha256": hashlib.sha256(data).hexdigest(), "result": card}
+
+    calibration_bundle, calibration_run = run("calibration.json", 1, "steady", 1, calibration=args.calibration_tasks)
+    if calibration_run["result"]["validated_tasks"] != args.calibration_tasks:
+        raise RuntimeError("Unloaded calibration did not validate every task")
+    cycle = statistics.mean(task["completed_ns"] - task["scheduled_ns"]
+                            for task in calibration_bundle["tasks"]) / NS
+
     def trial(fleet):
         results[fleet] = {}
         for scenario in SCENARIOS:
             runs = []
             for repeat in range(args.repetitions):
-                output = args.output / f"f{fleet}-{scenario}-{repeat}.json"
-                command = [
-                    sys.executable, "-B", str(runner), str(args.plan), str(output),
-                    "--tool-image", args.tool_image, "--postgres-image", args.postgres_image,
-                    "--fleet", str(fleet), "--scenario", scenario, "--seed", str(args.seed),
-                    "--duration", str(args.duration), "--hotspot", str(args.hotspot),
-                    "--rate", str(.7 * fleet / args.unloaded_cycle_seconds),
-                ]
-                if scenario == "steady":
-                    command += ["--warmup", str(args.warmup)]
-                if args.budget_dollars_per_hour is not None:
-                    command += ["--budget-dollars-per-hour", str(args.budget_dollars_per_hour)]
-                completed = subprocess.run(command)
-                if not output.is_file():
-                    raise RuntimeError(f"Run aborted at F={fleet} in {scenario}, exit {completed.returncode}")
-                data = output.read_bytes()
-                bundle = json.loads(data)
-                card = recompute(bundle)
-                if card != bundle["result"] or completed.returncode != int(not card["passed"]):
-                    raise ValueError(f"Runner and recompute disagree for {output}")
-                if not card["measurement_valid"]:
-                    raise RuntimeError(f"Load generator invalidated {output}: {card['measurement_invalid_reasons']}")
-                runs.append({"file": output.name, "sha256": hashlib.sha256(data).hexdigest(),
-                             "result": card})
+                _, measurement = run(f"f{fleet}-{scenario}-{repeat}.json", fleet, scenario, .7 * fleet / cycle)
+                runs.append(measurement)
             results[fleet][scenario] = {
                 "passed": all(run["result"]["passed"] for run in runs), "runs": runs,
                 "p99_read_ns": summarize([run["result"]["operations"]["read"]["p99_ns"]
@@ -83,7 +77,7 @@ def sweep(args):
     report = {"format": 1, "plan": args.plan.name, "seed": args.seed, "hotspot_skew": args.hotspot,
               "measured_duration_seconds": args.duration, "warmup_seconds": args.warmup,
               "budget_dollars_per_hour": args.budget_dollars_per_hour,
-              "unloaded_cycle_seconds": args.unloaded_cycle_seconds,
+              "unloaded_cycle_seconds": cycle, "calibration": calibration_run, "fanout": args.fanout,
               "repetitions": args.repetitions, "scenarios": list(SCENARIOS),
               "bracket": boundary, "sizes": results}
     (args.output / "sweep.json").write_bytes(canonical(report) + b"\n")
@@ -97,8 +91,8 @@ def main():
     parser.add_argument("--tool-image", required=True)
     parser.add_argument("--postgres-image", required=True)
     parser.add_argument("--max-fleet", type=int, required=True)
-    parser.add_argument("--unloaded-cycle-seconds", type=float, required=True,
-                        help="Measured mean task-cycle seconds during unloaded F=1 calibration")
+    parser.add_argument("--calibration-tasks", type=int, default=3)
+    parser.add_argument("--fanout", type=int, default=1)
     parser.add_argument("--seed", type=int, required=True)
     parser.add_argument("--duration", type=float, default=1200)
     parser.add_argument("--warmup", type=float, default=300)
@@ -107,8 +101,8 @@ def main():
     parser.add_argument("--budget-dollars-per-hour", type=float)
     args = parser.parse_args()
     if (args.max_fleet < 1 or args.repetitions < 1 or args.warmup < 0
-            or args.duration <= 10 or args.unloaded_cycle_seconds <= 0):
-        parser.error("Require positive sizes, repeats and cycle time, and a duration over 10 seconds")
+            or args.duration <= 10 or args.calibration_tasks < 1 or args.fanout < 1):
+        parser.error("Require positive sizes, repeats, calibration tasks and fanout, and duration over 10 seconds")
     print(json.dumps(sweep(args), sort_keys=True))
 
 

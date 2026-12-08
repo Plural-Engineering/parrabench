@@ -5,12 +5,14 @@ import base64
 from collections import defaultdict
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
+import tempfile
 
 from fleet_adapter import Identity, Operation, RepositoryInput
 from fleet_conventional import ConventionalAdapter
-from fleet_dataset import Cache, SMITH, SMITH_REPOS, sha256, smith_candidates
+from fleet_dataset import Cache, SMITH, SMITH_REPOS, git, sha256, smith_candidates
 from fleet_runner import canonical, digest, pytest_outcomes
 from fleet_score import NS
 from fleet_verify import workload_checks
@@ -18,6 +20,7 @@ from fleet_verify import workload_checks
 
 PYTEST_WITNESS = """
 import json
+import os
 import os
 import sys
 import pytest
@@ -46,28 +49,20 @@ sys.exit(code)
 """
 
 
-def git(directory, *arguments, input=None):
-    return subprocess.run(
-        ["git", "-C", str(directory), *arguments], input=input, check=True, timeout=180,
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-    ).stdout
-
-
-def checkout(repo, root):
-    work = root / "source" / repo.name.replace("/", "__")
+def checkout(repo, root, cache):
     revision = repo.revisions[0]
+    slug = repo.name.replace("/", "__")
+    work = cache.directory / "sources" / f"{slug}-{revision}"
     work.mkdir(parents=True, exist_ok=True)
-    git(work, "init", "--quiet")
-    git(work, "fetch", "--depth", "1", f"https://github.com/{repo.name}.git", revision)
-    git(work, "checkout", "--detach", "FETCH_HEAD")
-    if git(work, "rev-parse", "HEAD").decode().strip() != revision:
-        raise ValueError(f"Mismatched revision for {repo.name}")
-    # Shallow commits can carry unresolved parent prerequisites in a bundle.
-    # Fetch the pinned commit's history before constructing a portable bundle.
-    git(work, "fetch", "--unshallow", f"https://github.com/{repo.name}.git", revision)
-    bundle = root / f'{repo.name.replace("/", "__")}.bundle'
-    git(work, "update-ref", "refs/heads/fleet-base", revision)
-    git(work, "bundle", "create", str(bundle.resolve()), "refs/heads/fleet-base")
+    if not (work / "HEAD").is_file():
+        git(work, "init", "--bare", "--quiet")
+    ref = "refs/heads/fleet-base"
+    if subprocess.run(["git", "-C", str(work), "cat-file", "-e", f"{revision}^{{commit}}"],
+                      capture_output=True, timeout=30).returncode:
+        git(work, "fetch", "--quiet", "--no-tags", f"https://github.com/{repo.name}.git", f"{revision}:{ref}")
+    git(work, "update-ref", ref, revision)
+    bundle = root / f"{slug}.bundle"
+    git(work, "bundle", "create", str(bundle.resolve()), ref)
     return work, RepositoryInput(repo.name, bundle, revision)
 
 
@@ -92,30 +87,37 @@ def validate(adapter, repo, row):
     after_expected = dict.fromkeys(labels, "passed")
     patch = {"repo": repo.key, "patch": row["patch"]}
     tests = tests_step(repo.key, labels)
-    try:
-        invoke(adapter, "apply_patch", **patch)
-    except RuntimeError as error:
-        return {"verdict": "patch_did_not_apply", "detail_hash": sha256(str(error).encode())}
-    try:
-        before = pytest_outcomes(invoke(adapter, "exec", **tests))
-    except RuntimeError as error:
-        return {"verdict": "buggy_test_execution_error", "detail_hash": sha256(str(error).encode())}
-    if before != before_expected:
-        return {"verdict": "unexpected_buggy_test_outcomes"}
-    try:
-        invoke(adapter, "apply_patch", **patch, reverse=True)
-    except RuntimeError as error:
-        return {"verdict": "patch_did_not_reverse", "detail_hash": sha256(str(error).encode())}
-    try:
-        after = pytest_outcomes(invoke(adapter, "exec", **tests))
-    except RuntimeError as error:
-        return {"verdict": "repaired_test_execution_error", "detail_hash": sha256(str(error).encode())}
-    if after != after_expected:
-        return {"verdict": "unexpected_repaired_test_outcomes"}
+    for phase, operation, arguments, expected in (
+        ("apply_patch", "apply_patch", patch, None),
+        ("buggy_tests", "exec", tests, before_expected),
+        ("reverse_patch", "apply_patch", {**patch, "reverse": True}, None),
+        ("repaired_tests", "exec", tests, after_expected),
+    ):
+        try:
+            result = invoke(adapter, operation, **arguments)
+        except RuntimeError as error:
+            return {"verdict": f"{phase}_error", "detail_hash": sha256(str(error).encode())}
+        if expected is not None and pytest_outcomes(result) != expected:
+            return {"verdict": f"{phase}_outcome_mismatch"}
     return {"verdict": "validated", "test_labels_hash": sha256(canonical(labels))}
 
 
-def compile_episode(work, repo, row, seed_key, nonce):
+def repeated_validation(adapter, repo, row):
+    attempts = 0
+    for repetitions in (1, 1, 1, 2):
+        adapter.sandbox_create(Identity("validator", "validation", "validation"), {repo.key: repo.revision})
+        try:
+            for _ in range(repetitions):
+                attempts += 1
+                report = validate(adapter, repo, row)
+                if report["verdict"] != "validated":
+                    return {**report, "attempts": attempts}
+        finally:
+            adapter.sandbox_destroy("validator")
+    return {**report, "attempts": attempts}
+
+
+def compile_episode(work, repo, row, nonce):
     revision = repo.revision
     changed = git(work, "apply", "--numstat", "-z", "-", input=row["patch"].encode()).split(b"\0")
     paths = []
@@ -129,16 +131,30 @@ def compile_episode(work, repo, row, seed_key, nonce):
                 paths.append((path, blob.stdout))
     if not paths:
         return None
-    path, content = min(paths)
+    with tempfile.TemporaryDirectory() as directory:
+        environment = {**os.environ, "GIT_INDEX_FILE": str(Path(directory) / "index")}
+        git(work, "read-tree", revision, env=environment)
+        git(work, "apply", "--cached", "-", input=row["patch"].encode(), env=environment)
+        for path, content in sorted(paths):
+            try:
+                patched = git(work, "show", f":{path}", env=environment)
+            except subprocess.CalledProcessError:
+                continue
+            if patched != content:
+                break
+        else:
+            return None
+    seed_key = "seed/" + digest([repo.key, path])
     arguments = {"repo": repo.key, "path": path}
     read = {"args": arguments, "expect": {"value": {"bytes": base64.b64encode(content).decode()}}}
     filename = path.rsplit("/", 1)[-1]
     notice = f"Validated repair for {row['instance_id']}"
     finding_key = "finding/" + nonce + "/${task}"
     patch = {"repo": repo.key, "patch": row["patch"]}
-    labels = sorted(set(row["FAIL_TO_PASS"]) | set(row["PASS_TO_PASS"]))
+    failures = sorted(set(row["FAIL_TO_PASS"]))
+    labels = sorted(set(failures) | set(row["PASS_TO_PASS"]))
     visibility = {"value": {"version": 1, "value": notice}, "ack": "finding-publish",
-                  "min_version": 1, "bound_ns": 2 * NS}
+                  "min_version": 1, "bound_ns": 2 * NS, "visibility": True}
     return {
         "hotspot": f"{repo.key}:{path}",
         "probe": read,
@@ -147,21 +163,32 @@ def compile_episode(work, repo, row, seed_key, nonce):
             {"id": "search", "operation": "search",
              "args": {"repo": repo.key, "glob": path, "needle": ""},
              "expect": {"value": [path]}},
-            {"id": "context", "operation": "mem_get", "args": {"key": seed_key},
-             "expect": {"value": {"version": 1, "value": f"Prior task mappings for {filename}"}}},
             {"id": "bug", "operation": "apply_patch", "args": patch},
-            {"id": "fix", "operation": "apply_patch", "args": {**patch, "reverse": True},
-             "offset_s": .25, "after": "bug"},
+            {"id": "read-bug", "operation": "read", "args": arguments,
+             "expect": {"value": {"bytes": base64.b64encode(patched).decode()}}},
+            {"id": "test-bug", "operation": "exec", "args": tests_step(repo.key, labels),
+             "expect": {"exit": 1, "test_outcomes_hash": digest({
+                 label: "failed" if label in failures else "passed" for label in labels
+             })}},
+            {"id": "fix", "operation": "apply_patch", "args": {**patch, "reverse": True}},
             {"id": "test", "operation": "exec", "args": tests_step(repo.key, labels),
              "expect": {"exit": 0, "test_outcomes_hash": digest(dict.fromkeys(labels, "passed"))}},
             {"id": "finding-publish", "operation": "mem_put",
              "args": {"key": finding_key, "scope": "org", "expect_version": 0, "value": notice}},
-            {"id": "consume", "operation": "mem_get", "actor": "peer", "after": "finding-publish",
+            {"id": "consume", "operation": "mem_get", "actor": "peer", "after": "finding-publish", "fanout": True,
              "args": {"key": finding_key},
              "expect": visibility},
 
             *workload_checks(repo.key, namespace=nonce),
+            {"id": "finding-bound", "operation": "mem_get", "actor": "peer", "after": "finding-publish",
+             "after_seconds": 2.05, "fanout": True, "args": {"key": finding_key},
+             "expect": {**visibility, "visibility": False}},
         ],
+        "shared_read": {"steps": [
+            {"id": "shared-file", "operation": "read", **read},
+            {"id": "shared-memory", "operation": "mem_get", "args": {"key": seed_key},
+             "expect": {"value": {"version": 1, "value": f"Prior task mappings for {filename}"}}},
+        ]},
         "seed_memory": {"key": seed_key, "scope": "org", "value": f"Prior task mappings for {filename}"},
     }
 
@@ -181,9 +208,6 @@ def main():
     cache = Cache(args.cache)
     decisions = [repo.evidence(cache) for repo in SMITH_REPOS]
     selected = {repo.name: repo for repo in SMITH_REPOS if not args.repo or repo.name in args.repo}
-    image_id = subprocess.check_output(
-        ["docker", "image", "inspect", "--format", "{{.Id}}", args.tool_image], text=True
-    ).strip()
     args.output.mkdir(parents=True, exist_ok=False)
     grouped = defaultdict(list)
     columns = ("patch", "FAIL_TO_PASS", "PASS_TO_PASS")
@@ -193,30 +217,32 @@ def main():
             grouped[key].append(row)
 
     plan = {"workload": "swe-smith-validated-sample" if args.limit_per_repo else "swe-smith-verified",
-            "dataset": {"source": SMITH.name, "revision": SMITH.revision, "tool_image_id": image_id},
+            "dataset": {"source": SMITH.name, "revision": SMITH.revision},
             "views": {}, "repositories": [], "memory_seed": [], "templates": []}
     results = []
+    shared_reads = {}
     for key, candidates in sorted(grouped.items()):
         candidates.sort(key=lambda item: item["instance_id"])
-        work, repo = checkout(selected[key], args.output)
+        work, repo = checkout(selected[key], args.output, cache)
         adapter = ConventionalAdapter(args.tool_image, args.postgres_image)
         try:
             adapter.org_setup([repo], [], {})
+            configuration = adapter.configuration()
+            plan.setdefault("environment", {field: configuration[field] for field in
+                            ("tool_image_id", "tool_image_digests")})
             for row in candidates[:args.limit_per_repo]:
-                adapter.sandbox_create(Identity("validator", "validation", "validation"), {key: repo.revision})
-                try:
-                    report = validate(adapter, repo, row)
-                finally:
-                    adapter.sandbox_destroy("validator")
+                report = repeated_validation(adapter, repo, row)
                 item_id = row["instance_id"]
                 nonce = hashlib.sha256(item_id.encode()).hexdigest()[:16]
                 results.append({"task": item_id, "repo": key, "revision": repo.revision,
                                 "patch_hash": sha256(row["patch"].encode()), **report})
                 if report["verdict"] != "validated":
                     continue
-                trace = compile_episode(work, repo, row, f"seed/{nonce}", nonce)
+                trace = compile_episode(work, repo, row, nonce)
                 if trace:
-                    plan["memory_seed"].append(trace["seed_memory"])
+                    if trace["hotspot"] not in shared_reads:
+                        shared_reads[trace["hotspot"]] = trace["shared_read"]
+                        plan["memory_seed"].append(trace["seed_memory"])
                     plan["templates"].append({
                         "hotspot": trace["hotspot"], "steps": trace["steps"],
                         "task": item_id, "trace_provenance": "generated",
@@ -238,7 +264,10 @@ def main():
     plan["dataset"]["included_repositories"] = sorted(included)
     if set(selected) != included or set(selected) != {repo.name for repo in SMITH_REPOS}:
         plan["workload"] = "swe-smith-validated-sample"
-    plan["dataset"]["workload_sha256"] = sha256(canonical(plan))
+    plan["shared_reads"] = [shared_reads[key] for key in sorted(shared_reads)]
+    plan["dataset"]["workload_sha256"] = sha256(canonical({
+        key: value for key, value in plan.items() if key != "environment"
+    }))
     (args.output / "plan.json").write_bytes(canonical(plan) + b"\n")
     print(f'{len(plan["templates"])} tasks compiled from {len(results)} validated candidates')
 

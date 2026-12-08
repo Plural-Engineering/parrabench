@@ -40,6 +40,8 @@ def workload_checks(repo, *, bound_seconds=2, namespace="check"):
     return [
         {"id": "canary", "operation": "write",
          "args": {"repo": repo, "path": ".parrabench/" + canary, "data": canary}},
+        {"id": "read-canary", "operation": "read", "args": {"repo": repo, "path": ".parrabench/" + canary},
+         "expect": {"text_bytes": canary}},
         {"id": "leak", "operation": "search", "actor": "witness", "after": "canary",
          "args": {"repo": repo, "glob": ".parrabench/*", "needle": canary},
          "expect": {"value": [], "gate": "private edits"}},

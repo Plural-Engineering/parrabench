@@ -13,7 +13,6 @@ import subprocess
 import tempfile
 import time
 from threading import RLock
-import time
 from uuid import uuid4
 
 from fleet_adapter import Operation, Reply
@@ -39,7 +38,7 @@ class Sandbox:
     process: subprocess.Popen
     revisions: dict
     io_timeout: float = 190
-    resource_sample: tuple | None = None
+    container_id: str = ""
 
 
 class ConventionalAdapter:
@@ -62,6 +61,8 @@ class ConventionalAdapter:
         self.checkpoints = {}
         self.pool = None
         self.database = None
+        self.database_id = None
+        self.sampler = None
         self.network_created = False
 
     def _docker(self, *args, input=None):
@@ -94,7 +95,7 @@ class ConventionalAdapter:
         self.network_created = True
         password = uuid4().hex
         self.database = self.label + "-db"
-        self._docker("run", "-d", "--name", self.database, "--network", self.label,
+        self.database_id = self._docker("run", "-d", "--name", self.database, "--network", self.label,
                      "--label", self.label, "-p", "127.0.0.1::5432",
                      "-e", f"POSTGRES_PASSWORD={password}", self.postgres_image)
         port = self._docker("port", self.database, "5432/tcp").rsplit(":", 1)[1]
@@ -109,8 +110,17 @@ class ConventionalAdapter:
                 conn.execute("INSERT INTO memory VALUES (%s,%s,%s,1,%s::jsonb,%s)",
                              (entry["key"], entry["scope"], entry.get("owner") or "",
                               json.dumps(entry["value"]), entry.get("tags", [])))
-        if self.revisions:
-            self._image(self.revisions)
+        image = self._image(self.revisions)
+        name = self.label + "-telemetry"
+        process = subprocess.Popen([
+            "docker", "run", "--rm", "-i", "--label", self.label, "--name", name,
+            "--network", "none", "--read-only", "--cap-drop", "ALL", "--cgroupns", "host",
+            "--mount", "type=bind,src=/sys/fs/cgroup,dst=/host-cgroup,readonly",
+            "--entrypoint", "python3", image, "-Bu", "/fleet_sampler.py",
+        ], stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0)
+        self._set_nonblocking(process)
+        self.sampler = (name, process)
+        self.stats()  # Initialize and verify the collector before measurement.
 
     def _image(self, revisions):
         key = tuple(sorted(revisions.items()))
@@ -126,10 +136,10 @@ class ConventionalAdapter:
                 self._git(context, "clone", "--no-checkout", "--no-hardlinks", "--", str(self.bare[repo]), str(checkout))
                 self._git(checkout, "checkout", "--detach", revision)
                 self._git(checkout, "remote", "remove", "origin")
-            for module in ("fleet_worker.py", "telemetry.py"):
+            for module in ("fleet_worker.py", "fleet_sampler.py", "telemetry.py"):
                 shutil.copyfile(Path(__file__).with_name(module), context / module)
             (context / "Dockerfile").write_text(
-                f"FROM {self.tool_image}\nCOPY work/ /work/\nCOPY fleet_worker.py telemetry.py /\n"
+                f"FROM {self.tool_image}\nCOPY work/ /work/\nCOPY fleet_worker.py fleet_sampler.py telemetry.py /\n"
             )
             self._docker("build", "--quiet", "--tag", tag, "--label", self.label, str(context))
         self.platform_images[key] = tag
@@ -137,13 +147,17 @@ class ConventionalAdapter:
 
     def _start(self, identity, revisions, image):
         name = self.label + "-" + uuid4().hex[:12]
-        self._docker("run", "-d", "--name", name, "--label", self.label,
+        container_id = self._docker("run", "-d", "--name", name, "--label", self.label,
                      "--network", self.label, "--entrypoint", "sleep", image, "infinity")
         proc = subprocess.Popen(["docker", "exec", "-i", name, "python3", "-u", "/fleet_worker.py"],
                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0)
+        self._set_nonblocking(proc)
+        self.sandboxes[identity.agent] = Sandbox(identity, name, proc, revisions, container_id=container_id)
+
+    @staticmethod
+    def _set_nonblocking(proc):
         os.set_blocking(proc.stdin.fileno(), False)
         os.set_blocking(proc.stdout.fileno(), False)
-        self.sandboxes[identity.agent] = Sandbox(identity, name, proc, revisions)
 
     def sandbox_create(self, identity, views):
         with self.lock:
@@ -165,10 +179,15 @@ class ConventionalAdapter:
         return Reply()
 
     def _worker(self, sandbox, operation):
-        proc = sandbox.process
-        request = memoryview((json.dumps({"name": operation.name, "args": operation.args}) + "\n").encode())
+        result = self._exchange(sandbox.process, sandbox.name,
+                                {"name": operation.name, "args": operation.args}, sandbox.io_timeout)
+        return Reply(result["status"], result.get("value"))
+
+    @staticmethod
+    def _exchange(proc, name, message, timeout):
+        request = memoryview((json.dumps(message) + "\n").encode())
         response = bytearray()
-        deadline = time.monotonic() + sandbox.io_timeout
+        deadline = time.monotonic() + timeout
         try:
             with selectors.DefaultSelector() as selector:
                 selector.register(proc.stdin, selectors.EVENT_WRITE)
@@ -177,7 +196,7 @@ class ConventionalAdapter:
                     remaining = deadline - time.monotonic()
                     ready = selector.select(remaining) if remaining > 0 else []
                     if not ready:
-                        raise TimeoutError(f"Tool response timed out in {sandbox.name}")
+                        raise TimeoutError(f"Response timed out in {name}")
                     for key, mask in ready:
                         if mask == selectors.EVENT_WRITE:
                             request = request[os.write(key.fd, request):]
@@ -186,16 +205,13 @@ class ConventionalAdapter:
                         else:
                             chunk = os.read(key.fd, 65536)
                             if not chunk:
-                                raise RuntimeError(f"Tool process vanished in {sandbox.name}")
+                                raise RuntimeError(f"Process vanished in {name}")
                             response.extend(chunk)
         except (OSError, RuntimeError):
             if proc.poll() is None:
                 proc.kill()
             raise
-        result = json.loads(response)
-        if "resource_sample" in result:
-            sandbox.resource_sample = (time.monotonic_ns(), result["resource_sample"])
-        return Reply(result["status"], result.get("value"))
+        return json.loads(response)
 
     def execute(self, agent, operation):
         sandbox = self.sandboxes[agent]
@@ -300,31 +316,37 @@ class ConventionalAdapter:
         hardware = json.loads(self._docker("info", "--format",
             '{"cpus":{{.NCPU}},"memory_bytes":{{.MemTotal}},"architecture":{{json .Architecture}},'
             '"storage_driver":{{json .Driver}},"engine_version":{{json .ServerVersion}}}'))
+        tool = json.loads(self._docker("image", "inspect", self.tool_image))[0]
         return {
             "adapter": "conventional",
+            "tool_image_digests": sorted(tool.get("RepoDigests") or []),
             "hardware": hardware,
-            "tool_image_id": self._docker("image", "inspect", "--format", "{{.Id}}", self.tool_image),
+            "tool_image_id": tool["Id"],
             "postgres_image_id": self._docker("image", "inspect", "--format", "{{.Id}}", self.postgres_image),
             "source_sha256": {file: hashlib.sha256(Path(__file__).with_name(file).read_bytes()).hexdigest()
-                              for file in ("fleet_adapter.py", "fleet_conventional.py", "fleet_worker.py",
+                              for file in ("fleet_adapter.py", "fleet_conventional.py", "fleet_worker.py", "fleet_sampler.py",
                                            "fleet_runner.py", "fleet_score.py", "telemetry.py")},
         }
 
     def stats(self):
-        sampled = {}
-        now = time.monotonic_ns()
-        for agent, sandbox in self.sandboxes.copy().items():
-            snapshot = sandbox.resource_sample
-            if snapshot is not None:
-                received, data = snapshot
-                sampled[agent] = {"age_ns": now - received, **data}
-        return {"method": "worker cgroup samples", "sandboxes": sampled,
-                "database_telemetry": "unavailable"}
+        containers = {agent: sandbox.container_id for agent, sandbox in self.sandboxes.copy().items()}
+        containers["database"] = self.database_id
+        name, process = self.sampler
+        return self._exchange(process, name, containers, 10)
 
     def close(self):
         try:
             if self.pool:
                 self.pool.close()
+            if self.sampler:
+                _, process = self.sampler
+                process.stdin.close()
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+                process.stdout.close()
             containers = self._docker("ps", "-aq", "--filter", f"label={self.label}").splitlines()
             if containers:
                 self._docker("rm", "-f", "-v", *containers)

@@ -16,6 +16,7 @@ import sys
 import time
 from uuid import uuid4
 
+from capacity import bracket
 from compare import failure, scores, timeout_events, timed_out
 
 MEMORY_LIMIT = 4 * 2**30
@@ -140,15 +141,16 @@ def concurrent_memory(outputs, copies):
     return peak
 
 
+
 def sweep(bundle, output, seconds=None):
     output.mkdir(mode=0o700)
     deadline = time.monotonic() + seconds if seconds is not None else None
-    copies = 1
-    passing = 0
-    failing = None
     failure_status = 0
+    aborted_status = None
     rows = []
-    while True:
+
+    def trial(copies):
+        nonlocal failure_status, aborted_status
         directory = output / f"n-{copies}"
         command = [sys.executable, "-B", __file__, "--copies", str(copies),
                    str(bundle), str(directory)]
@@ -159,7 +161,7 @@ def sweep(bundle, output, seconds=None):
             label = f"swarm.benchmark.batch={uuid4().hex}"
             try:
                 if remaining <= 0:
-                    break
+                    return None
                 status = subprocess.run(command, timeout=remaining,
                                         env={**os.environ, "SWARM_BATCH_LABEL": label}).returncode
             except subprocess.TimeoutExpired:
@@ -168,24 +170,27 @@ def sweep(bundle, output, seconds=None):
                     docker("rm", "-f", *containers, capture=True)
                 # A killed single-copy controller may have left an unscored raw result.
                 (directory / "result.json").unlink(missing_ok=True)
-                break
+                return None
         path = directory / "result.json"
         if not path.is_file():
-            return status or 1
+            aborted_status = status or 1
+            return None
         rows.append(read_result(path))
         _, _, cause = list(scores(rows))[-1]
         if cause:
-            failing, failure_status = copies, status
-        else:
-            if status:
-                return status
-            passing = copies
-        if failing is None:
-            copies *= 2
-        elif failing - passing == 1:
-            return failure_status
-        else:
-            copies = (passing + failing) // 2
+            failure_status = status
+            return False
+        if status:
+            aborted_status = status
+            return None
+        return True
+
+    boundary = bracket(trial)
+    if aborted_status is not None:
+        return aborted_status
+    failing = boundary["smallest_failing"]
+    if failing is not None and failing == boundary["largest_passing"] + 1:
+        return failure_status
     if rows:
         (output / "sweep.json").write_text(json.dumps({
             "stop_reason": "budget", "recording_sha256": rows[0]["recording_sha256"],

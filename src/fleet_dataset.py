@@ -174,8 +174,8 @@ class Cache:
                 pass
         return target
 
-def git(work, *args, input=None):
-    return subprocess.check_output(["git", "-C", str(work), *args], input=input, timeout=180)
+def git(work, *args, input=None, env=None):
+    return subprocess.check_output(["git", "-C", str(work), *args], input=input, env=env, timeout=180)
 
 
 def milestone_checkout(cache):

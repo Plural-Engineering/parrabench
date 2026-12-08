@@ -39,10 +39,13 @@ def score(manifest, events, tasks):
     failures = defaultdict(list)
     checks = defaultdict(int)
     executor_lag = []
+    visibility_lags = []
     for event in events:
         if event["task_scheduled_ns"] < start or event["scheduled_ns"] >= end:
             continue
         operation = event["operation"]
+        if "publish_to_visible_ns" in event:
+            visibility_lags.append(event["publish_to_visible_ns"])
         if event.get("checked_gate"):
             checks[event["checked_gate"]] += 1
         if "executor_lag_ns" in event:
@@ -55,7 +58,8 @@ def score(manifest, events, tasks):
         read_limited = operation == "read" and (event.get("read_bytes") or 0) > 65536
         if event.get("measure", True) and not read_limited:
             operation_latencies[operation].append(latency)
-        queues.append(event["sent_ns"] - event["scheduled_ns"] + event["adapter_queue_ns"])
+        if event.get("measure", True):
+            queues.append(event["sent_ns"] - event["scheduled_ns"] + event["adapter_queue_ns"])
 
     active = [task for task in tasks if start <= task["scheduled_ns"] < end]
     completed = [task for task in active if task["completed_ns"] <= end]
@@ -100,13 +104,18 @@ def score(manifest, events, tasks):
         "sustained": completion_rate >= .99 and growth <= .01 * len(active) / duration
                      and p99_queue is not None and p99_queue <= 5 * NS,
     }
+    if manifest.get("calibration_tasks"):
+        # A serial calibration measures service time and makes no load claim.
+        flags["sustained"] = None
+    failing_gates = [gate for gate in GATES if flags[gate] is False]
     rate = validated * 3600 / duration
     cost = manifest.get("budget_dollars_per_hour")
     return {
-        "gates": flags, "passed": not invalid and all(flags.values()),
+        "gates": flags, "passed": not invalid and not failing_gates,
         "measurement_valid": not invalid, "measurement_invalid_reasons": invalid,
         "checks": dict(checks),
-        "first_failing_gate": next((gate for gate in GATES if not flags[gate]), None),
+        "publish_to_visible": {"count": len(visibility_lags), "p99_ns": percentile(visibility_lags, .99)},
+        "first_failing_gate": next(iter(failing_gates), None),
         "failure_operations": {gate: sorted({event["operation"] for event in items})
                                for gate, items in failures.items() if items},
         "slow_reads": slow_reads, "missing_reads": missing_reads,
