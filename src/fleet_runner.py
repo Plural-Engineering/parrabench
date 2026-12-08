@@ -17,6 +17,10 @@ from fleet_score import NS, score
 from fleet_dataset import canonical_json as canonical
 
 
+SCENARIOS = {"steady": (.8, 3), "startup": (.8, 2), "hotspot": (1.4, 20)}
+VISIBILITY_POLL_NS = 10_000_000
+
+
 def digest(value):
     return hashlib.sha256(canonical(value)).hexdigest()
 
@@ -60,7 +64,12 @@ def verdict(rule, event, prior):
     return "ok"
 
 
-def verify_events(events, oracle):
+def verify_events(events, oracle, *, measure_visibility=False):
+    findings = {}
+    for event in events:
+        rule = oracle[event["task"]][event["step"]]
+        if rule.get("publishes_finding"):
+            findings[event["target"], rule["version"]] = (rule["sha256"], event["sent_ns"])
     prior = {}
     for raw in events:
         event = dict(raw)
@@ -71,15 +80,54 @@ def verify_events(events, oracle):
         prefix = {step: prior[event["task"], step] for step in rule.get("cas", [])}
         if "ack" in rule:
             prefix[rule["ack"]] = prior[event["task"], rule["ack"]]
-        event["verdict"] = verdict(rule, event, prefix)
+        polling = measure_visibility and rule.get("visibility")
+        if polling:
+            ack = prefix[rule["ack"]]["completed_ns"]
+            event["checked_gate"] = "fresh"
+            event["verdict"] = "fresh"
+            for attempt in [raw, *raw.get("visibility_polls", [])]:
+                state = finding_read(rule, attempt, findings)
+                if state == "correct":
+                    event["verdict"] = state
+                    break
+                if state == "ok" and attempt["completed_ns"] <= ack + rule["bound_ns"]:
+                    event["verdict"] = state
+                    event["publish_to_visible_ns"] = attempt["completed_ns"] - ack
+                    break
+            if event["verdict"] != "ok":
+                event["visibility_unobserved"] = True
+        elif rule.get("shared_finding"):
+            event["verdict"] = finding_read(rule, event, findings)
+            if event["verdict"] == "pending":
+                event["verdict"] = "fresh"
+        else:
+            event["verdict"] = verdict(rule, event, prefix)
         if rule.get("gate") == "private edits":
             event["checked_gate"] = "private edits"
         elif "ack" in rule and event["sent_ns"] > prefix[rule["ack"]]["completed_ns"] + rule["bound_ns"]:
             event["checked_gate"] = "fresh"
-        if rule.get("visibility") and event["status"] == "ok" and rule.get("sha256") == event["reply_hash"]:
+        if (not polling and rule.get("visibility") and event["status"] == "ok"
+                and rule.get("sha256") == event["reply_hash"]):
             event["publish_to_visible_ns"] = event["completed_ns"] - prefix[rule["ack"]]["completed_ns"]
         prior[key] = event
         yield event
+
+
+def finding_read(rule, event, findings):
+    if event["status"] == "missing":
+        return "pending"
+    if event["status"] != "ok":
+        return "correct"
+    if event["reply_hash"] == rule["sha256"] and event["version"] == rule["min_version"]:
+        return "ok"
+    if rule.get("shared_finding"):
+        published = findings.get((event["target"], event["version"]))
+        if published and published[0] == event["reply_hash"] and published[1] <= event["completed_ns"]:
+            return "ok" if event["version"] >= rule["min_version"] else "pending"
+    if event["version"] is not None and event["version"] < rule["min_version"]:
+        if event["reply_hash"] in rule.get("permitted_old_hashes", []):
+            return "pending"
+    return "correct"
 
 
 async def until(when):
@@ -124,7 +172,13 @@ def schedule(seed, rate, duration):
         offset += rng.expovariate(rate)
 
 
-async def replay(adapter, plan, *, fleet, seed, scenario, warmup, duration, rate, budget=None, hotspot=0, fanout=1, calibration=0):
+async def replay(adapter, plan, *, fleet, seed, scenario, warmup, duration, rate, budget=None, hotspot=None,
+                 fanout=None, calibration=False):
+    if scenario not in SCENARIOS:
+        raise ValueError(f"Unknown scenario: {scenario}")
+    default_hotspot, default_fanout = SCENARIOS[scenario]
+    hotspot = default_hotspot if hotspot is None else hotspot
+    fanout = default_fanout if fanout is None else fanout
     agents_per_employee = plan.get("agents_per_employee", 10)
     if type(agents_per_employee) is not int or agents_per_employee < 1:
         raise ValueError("Agents per employee must be a positive integer")
@@ -140,10 +194,8 @@ async def replay(adapter, plan, *, fleet, seed, scenario, warmup, duration, rate
 async def _replay(executor, adapter, plan, *, fleet, seed, scenario, warmup, duration, rate, budget, hotspot, fanout, calibration):
     if fleet < 1 or warmup < 0 or duration <= 0 or hotspot < 0 or (scenario == "startup" and duration <= 10):
         raise ValueError("Require a positive fleet/duration, non-negative warmup, and over 10 s for startup")
-    if scenario not in {"steady", "startup"}:
-        raise ValueError(f"Unknown scenario: {scenario}")
-    if calibration and (fleet != 1 or scenario != "steady" or warmup or calibration < 0):
-        raise ValueError("Calibration requires a positive task count, steady F=1 and zero warmup")
+    if calibration and (fleet != 1 or scenario == "startup" or warmup):
+        raise ValueError("Calibration requires F=1 and zero timed warmup in a Poisson scenario")
     if scenario == "startup" and warmup:
         raise ValueError("Cold startup uses zero warmup")
     clock = time.monotonic_ns
@@ -161,18 +213,26 @@ async def _replay(executor, adapter, plan, *, fleet, seed, scenario, warmup, dur
     start_cpu = end_cpu = None
     locks = {}
     agents_per_employee = plan.get("agents_per_employee", 10)
-    agents = [Identity(f"agent-{index}", f"employee-{index // agents_per_employee}", "fleet")
+    employees = len(range(0, fleet, agents_per_employee))
+    peer_count = max(employees, fanout)
+    identity_rng = random.Random(seed ^ 0x9186)
+    ids = [f"agent-{identity_rng.getrandbits(128):032x}"
+           for _ in range(fleet + employees + peer_count)]
+    agents = [Identity(ids[index], f"employee-{index // agents_per_employee}", "team-0")
               for index in range(fleet)]
     strangers = {
-        employee: Identity(f"probe-stranger-{employee}", f"probe-{employee}", "probe-team")
-        for employee in dict.fromkeys(agent.employee for agent in agents)
+        employee: Identity(ids[fleet + index], f"employee-{employees + index}", "team-1")
+        for index, employee in enumerate(dict.fromkeys(agent.employee for agent in agents))
     }
-    peers = [Identity(f"probe-peer-{index}", f"probe-peer-employee-{index}", "fleet")
-             for index in range(max(len(strangers), fanout))]
+    peers = [Identity(ids[fleet + employees + index], f"employee-{2 * employees + index}", "team-0")
+             for index in range(peer_count)]
     probes = [*peers, *strangers.values()]
     for agent in [*agents, *probes]:
         locks[agent.agent] = asyncio.Lock()
     positions = {agent.agent: index for index, agent in enumerate(agents)}
+    finding_versions = {}
+    finding_writes = {}
+    findings = {}
 
     def dispatch(identity, step):
         sent = clock()
@@ -188,7 +248,7 @@ async def _replay(executor, adapter, plan, *, fleet, seed, scenario, warmup, dur
             reply = Reply("error", str(error))
         return sent, clock(), reply
 
-    async def measure(identity, task, step, arrival, when):
+    async def measure(identity, task, step, arrival, when, *, record=True):
         await until(when)
         async with locks[identity.agent]:
             queued = clock()
@@ -212,10 +272,11 @@ async def _replay(executor, adapter, plan, *, fleet, seed, scenario, warmup, dur
             outcomes = pytest_outcomes(reply.value)
             if outcomes is not None:
                 event["test_outcomes_hash"] = digest(outcomes)
-        events.append(event)
+        if record:
+            events.append(event)
         return event
 
-    async def run_task(index, arrival, template, identity=None):
+    async def run_task(index, arrival, template, identity=None, *, finding_key=""):
         task = str(index)
         if identity is None:
             identity = await available.get()
@@ -225,7 +286,7 @@ async def _replay(executor, adapter, plan, *, fleet, seed, scenario, warmup, dur
             pooled = False
             admitted = arrival
         admissions[task] = admitted
-        variables = {"task": task, "agent": identity.agent, "seed": str(seed)}
+        variables = {"task": task, "agent": identity.agent, "seed": str(seed), "finding_key": finding_key}
         steps = []
         for step in instantiate(template, variables):
             if step.get("fanout"):
@@ -254,7 +315,37 @@ async def _replay(executor, adapter, plan, *, fleet, seed, scenario, warmup, dur
             actor = actors[step.get("actor", "self")]
             if "peer_rank" in step:
                 actor = peers[(position + step["peer_rank"]) % len(peers)]
-            observed[step["id"]] = await measure(actor, task, step, arrival, when)
+            rule = step["expect"]
+            if rule.get("publishes_finding"):
+                args = step["args"]
+                key = args["key"]
+                async with finding_writes.setdefault(key, asyncio.Lock()):
+                    args["expect_version"] = finding_versions.get(key, 0)
+                    version = args["expect_version"] + 1
+                    published_hash = digest({"version": version, "value": args["value"]})
+                    rule.update(version=version, sha256=published_hash)
+                    findings[key, version] = published_hash, clock()
+                    event = await measure(actor, task, step, arrival, when)
+                    if event["status"] == "ok":
+                        finding_versions[key] = version
+            else:
+                if rule.get("shared_finding"):
+                    publication = rules[rule["ack"]]
+                    rule.update(sha256=publication["sha256"], min_version=publication["version"])
+                event = await measure(actor, task, step, arrival, when)
+                if rule.get("visibility"):
+                    polls = event["visibility_polls"] = []
+                    deadline = observed[rule["ack"]]["completed_ns"] + rule["bound_ns"]
+                    attempt = event
+                    while finding_read(rule, attempt, findings) == "pending":
+                        next_poll = max(clock(), attempt["sent_ns"] + VISIBILITY_POLL_NS)
+                        if next_poll > deadline:
+                            break
+                        attempt = await measure(actor, task, step, arrival, next_poll, record=False)
+                        polls.append(attempt)
+            observed[step["id"]] = event
+            attempts = event.get("visibility_polls")
+            return (attempts[-1] if attempts else event)["completed_ns"]
 
         try:
             index = 0
@@ -265,10 +356,9 @@ async def _replay(executor, adapter, plan, *, fleet, seed, scenario, warmup, dur
                 if group is not None:
                     while following < len(steps) and steps[following].get("parallel") == group:
                         following += 1
-                    await asyncio.gather(*(run_step(item) for item in steps[index:following]))
+                    previous_ns = max(await asyncio.gather(*(run_step(item) for item in steps[index:following])))
                 else:
-                    await run_step(step)
-                previous_ns = max(observed[item["id"]]["completed_ns"] for item in steps[index:following])
+                    previous_ns = await run_step(step)
                 index = following
             tasks.append({"id": task, "scheduled_ns": arrival, "admitted_ns": admitted, "completed_ns": clock()})
         finally:
@@ -277,7 +367,7 @@ async def _replay(executor, adapter, plan, *, fleet, seed, scenario, warmup, dur
 
     async def sample():
         when = start
-        while when < end:
+        while calibration or when < end:
             await until(when)
             sent = clock()
             try:
@@ -288,11 +378,11 @@ async def _replay(executor, adapter, plan, *, fleet, seed, scenario, warmup, dur
                             "values": values})
             when += NS
 
-    preloaded = [*probes, *agents] if scenario == "steady" else probes
+    preloaded = probes if scenario == "startup" else [*probes, *agents]
     results = await asyncio.gather(*(submit(adapter.sandbox_create, agent, plan["views"]) for agent in preloaded))
     if any(reply.status != "ok" for reply in results):
         raise RuntimeError("Sandbox creation failed during setup")
-    if scenario == "steady":
+    if scenario != "startup":
         for agent in agents:
             available.put_nowait(agent)
 
@@ -314,17 +404,19 @@ async def _replay(executor, adapter, plan, *, fleet, seed, scenario, warmup, dur
     shared_rng.shuffle(shared_reads)
     weights = [rank ** -hotspot for rank in range(1, len(shared_reads) + 1)]
 
-    def select_template():
-        chosen = selection_rng.choice(planned)["steps"]
+    def select_template(template):
+        chosen = template["steps"]
+        finding_key = ""
         if shared_reads:
             shared = shared_rng.choices(shared_reads, weights=weights, k=1)[0]
+            finding_key = shared.get("finding_key", "")
             chosen = [*shared["steps"], *chosen]
         if scenario == "startup":
             ready = {"id": "ready", "operation": "sandbox_ready"}
             if startup_probe := plan.get("startup_probe"):
                 ready.update(probe=startup_probe["args"], expect=startup_probe["expect"])
             chosen = [ready, *chosen]
-        return chosen
+        return {"template": chosen, "finding_key": finding_key}
 
     if scenario == "startup":
         arrivals = [round(10 * NS * index / fleet) for index in range(fleet)]
@@ -337,11 +429,13 @@ async def _replay(executor, adapter, plan, *, fleet, seed, scenario, warmup, dur
     try:
         if calibration:
             await until(start)
+            await run_task(-1, clock(), **select_template(planned[0]))
+            start = clock()
             start_cpu = time.process_time()
-            for index in range(calibration):
+            for index, template in enumerate(planned):
                 when = clock()
                 arrival_jitter.append(0)
-                await run_task(index, when, select_template())
+                await run_task(index, when, **select_template(template))
             end = clock()
             end_cpu = time.process_time()
         for index, offset in enumerate(arrivals):
@@ -350,8 +444,8 @@ async def _replay(executor, adapter, plan, *, fleet, seed, scenario, warmup, dur
             if when >= start:
                 arrival_jitter.append(clock() - when)
             identity = agents[index] if scenario == "startup" else None
-            template = select_template()
-            task = asyncio.create_task(run_task(index, when, template, identity))
+            task = asyncio.create_task(run_task(index, when, identity=identity,
+                                                **select_template(selection_rng.choice(planned))))
             running.add(task)
             # Completed tasks are removed after their result is inspected.
             for finished in [job for job in running if job.done()]:
@@ -384,16 +478,18 @@ async def _replay(executor, adapter, plan, *, fleet, seed, scenario, warmup, dur
                           "admitted_ns": admissions.get(str(index)), "completed_ns": end + 1})
 
     manifest = {
-        "schema": 2, "scenario": scenario, "start_ns": start, "end_ns": end,
+        "schema": 3, "scenario": scenario, "start_ns": start, "end_ns": end,
         "started_at_utc": started_at,
         "arrival_schedule_lag_ns": arrival_jitter,
         "warmup_seconds": warmup, "seed": seed, "fleet": fleet, "plan_sha256": digest(plan),
         "hotspot_skew": hotspot,
         "fanout": fanout,
-        "calibration_tasks": calibration,
+        "calibration_tasks": len(planned) if calibration else 0,
+        "calibration_template_ids": [template.get("task", str(index)) for index, template in enumerate(planned)]
+        if calibration else [],
         "workload": plan.get("workload", "generated-fixture"),
         "dataset": plan.get("dataset"),
-        "offered_tasks_per_second": rate if scenario == "steady" else None,
+        "offered_tasks_per_second": rate if scenario != "startup" else None,
         "budget_dollars_per_hour": budget,
         "load_generator_cpu_seconds": end_cpu - start_cpu,
         "probe_sandboxes": len(probes),
@@ -402,7 +498,9 @@ async def _replay(executor, adapter, plan, *, fleet, seed, scenario, warmup, dur
 
 
 def recompute(bundle):
-    events = list(verify_events(bundle["events"], bundle["oracle"]))
+    manifest = bundle["manifest"]
+    events = list(verify_events(bundle["events"], bundle["oracle"],
+                               measure_visibility=manifest.get("schema", 0) >= 3))
     by_task = {}
     for event in events:
         by_task.setdefault(event["task"], {})[event["step"]] = event["verdict"]
@@ -412,7 +510,7 @@ def recompute(bundle):
         observed = by_task.get(task["id"], {})
         validated = bool(expected) and expected.keys() == observed.keys() and "correct" not in observed.values()
         tasks.append({**task, "validated": validated})
-    return score(bundle["manifest"], events, tasks)
+    return score(manifest, events, tasks)
 
 
 def main():
@@ -423,14 +521,14 @@ def main():
     parser.add_argument("--postgres-image", required=True)
     parser.add_argument("--fleet", type=int, required=True)
     parser.add_argument("--seed", type=int, required=True)
-    parser.add_argument("--scenario", choices=["steady", "startup"], required=True)
+    parser.add_argument("--scenario", choices=SCENARIOS, required=True)
     parser.add_argument("--warmup", type=float)
     parser.add_argument("--duration", type=float, default=1200)
     parser.add_argument("--rate", type=float, required=True, help="Offered task arrivals per second in steady replay")
     parser.add_argument("--budget-dollars-per-hour", type=float)
-    parser.add_argument("--hotspot", type=float, default=0.8)
-    parser.add_argument("--fanout", type=int, default=1)
-    parser.add_argument("--calibration-tasks", type=int, default=0)
+    parser.add_argument("--hotspot", type=float)
+    parser.add_argument("--fanout", type=int)
+    parser.add_argument("--calibrate", action="store_true")
     args = parser.parse_args()
     plan = json.loads(args.plan.read_bytes())
     from fleet_conventional import ConventionalAdapter
@@ -438,7 +536,7 @@ def main():
     adapter = ConventionalAdapter(args.tool_image, args.postgres_image)
     repos = [RepositoryInput(item["key"], args.plan.parent / item["bundle"], item["revision"])
              for item in plan["repositories"]]
-    warmup = args.warmup if args.warmup is not None else (300 if args.scenario == "steady" else 0)
+    warmup = args.warmup if args.warmup is not None else (0 if args.calibrate or args.scenario == "startup" else 300)
     try:
         adapter.org_setup(repos, plan["memory_seed"], {})
         configuration = adapter.configuration()
@@ -452,7 +550,7 @@ def main():
         bundle = asyncio.run(replay(adapter, plan, fleet=args.fleet, seed=args.seed,
                                     scenario=args.scenario, warmup=warmup, duration=args.duration,
                                     rate=args.rate, budget=args.budget_dollars_per_hour,
-                                    hotspot=args.hotspot, fanout=args.fanout, calibration=args.calibration_tasks))
+                                    hotspot=args.hotspot, fanout=args.fanout, calibration=args.calibrate))
     finally:
         adapter.close()
     bundle["manifest"]["platform"] = configuration

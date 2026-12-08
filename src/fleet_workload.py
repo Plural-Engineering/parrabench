@@ -97,15 +97,16 @@ def validate(adapter, repo, row):
             result = invoke(adapter, operation, **arguments)
         except RuntimeError as error:
             return {"verdict": f"{phase}_error", "detail_hash": sha256(str(error).encode())}
-        if expected is not None and pytest_outcomes(result) != expected:
-            return {"verdict": f"{phase}_outcome_mismatch"}
+        if expected is not None:
+            if pytest_outcomes(result) != expected or result["exit"] != int(phase == "buggy_tests"):
+                return {"verdict": f"{phase}_outcome_mismatch"}
     return {"verdict": "validated", "test_labels_hash": sha256(canonical(labels))}
 
 
 def repeated_validation(adapter, repo, row):
     attempts = 0
     for repetitions in (1, 1, 1, 2):
-        adapter.sandbox_create(Identity("validator", "validation", "validation"), {repo.key: repo.revision})
+        create_validator(adapter, repo)
         try:
             for _ in range(repetitions):
                 attempts += 1
@@ -115,6 +116,24 @@ def repeated_validation(adapter, repo, row):
         finally:
             adapter.sandbox_destroy("validator")
     return {**report, "attempts": attempts}
+
+
+def create_validator(adapter, repo):
+    reply = adapter.sandbox_create(Identity("validator", "validation", "validation"), {repo.key: repo.revision})
+    if reply.status != "ok":
+        raise RuntimeError(f"Validator sandbox creation failed: {reply.value}")
+
+
+def cross_task_validation(adapter, repo, previous, current):
+    create_validator(adapter, repo)
+    try:
+        predecessor = validate(adapter, repo, previous)
+        if predecessor["verdict"] != "validated":
+            return "predecessor_" + predecessor["verdict"]
+        invoke(adapter, "write", repo=repo.key, path=".parrabench/cross-task-canary", data="previous task")
+        return validate(adapter, repo, current)["verdict"]
+    finally:
+        adapter.sandbox_destroy("validator")
 
 
 def compile_episode(work, repo, row, nonce):
@@ -149,12 +168,11 @@ def compile_episode(work, repo, row, nonce):
     read = {"args": arguments, "expect": {"value": {"bytes": base64.b64encode(content).decode()}}}
     filename = path.rsplit("/", 1)[-1]
     notice = f"Validated repair for {row['instance_id']}"
-    finding_key = "finding/" + nonce + "/${task}"
+    finding_key = "${finding_key}"
     patch = {"repo": repo.key, "patch": row["patch"]}
     failures = sorted(set(row["FAIL_TO_PASS"]))
     labels = sorted(set(failures) | set(row["PASS_TO_PASS"]))
-    visibility = {"value": {"version": 1, "value": notice}, "ack": "finding-publish",
-                  "min_version": 1, "bound_ns": 2 * NS, "visibility": True}
+    visibility = {"shared_finding": True, "ack": "finding-publish", "bound_ns": 2 * NS}
     return {
         "hotspot": f"{repo.key}:{path}",
         "probe": read,
@@ -174,17 +192,18 @@ def compile_episode(work, repo, row, nonce):
             {"id": "test", "operation": "exec", "args": tests_step(repo.key, labels),
              "expect": {"exit": 0, "test_outcomes_hash": digest(dict.fromkeys(labels, "passed"))}},
             {"id": "finding-publish", "operation": "mem_put",
-             "args": {"key": finding_key, "scope": "org", "expect_version": 0, "value": notice}},
+             "args": {"key": finding_key, "scope": "org", "value": "Task ${task}: " + notice},
+             "expect": {"publishes_finding": True}},
             {"id": "consume", "operation": "mem_get", "actor": "peer", "after": "finding-publish", "fanout": True,
              "args": {"key": finding_key},
-             "expect": visibility},
+             "expect": {**visibility, "visibility": True}},
 
             *workload_checks(repo.key, namespace=nonce),
             {"id": "finding-bound", "operation": "mem_get", "actor": "peer", "after": "finding-publish",
              "after_seconds": 2.05, "fanout": True, "args": {"key": finding_key},
-             "expect": {**visibility, "visibility": False}},
+             "expect": visibility},
         ],
-        "shared_read": {"steps": [
+        "shared_read": {"finding_key": "finding/" + digest([repo.key, path]), "steps": [
             {"id": "shared-file", "operation": "read", **read},
             {"id": "shared-memory", "operation": "mem_get", "args": {"key": seed_key},
              "expect": {"value": {"version": 1, "value": f"Prior task mappings for {filename}"}}},
@@ -220,6 +239,7 @@ def main():
             "dataset": {"source": SMITH.name, "revision": SMITH.revision},
             "views": {}, "repositories": [], "memory_seed": [], "templates": []}
     results = []
+    candidate_set = []
     shared_reads = {}
     for key, candidates in sorted(grouped.items()):
         candidates.sort(key=lambda item: item["instance_id"])
@@ -230,36 +250,53 @@ def main():
             configuration = adapter.configuration()
             plan.setdefault("environment", {field: configuration[field] for field in
                             ("tool_image_id", "tool_image_digests")})
+            predecessor = None
+            cross_task_checked = False
             for row in candidates[:args.limit_per_repo]:
-                report = repeated_validation(adapter, repo, row)
                 item_id = row["instance_id"]
                 nonce = hashlib.sha256(item_id.encode()).hexdigest()[:16]
-                results.append({"task": item_id, "repo": key, "revision": repo.revision,
-                                "patch_hash": sha256(row["patch"].encode()), **report})
+                candidate = {"task": item_id, "repo": key, "revision": repo.revision,
+                             "patch_hash": sha256(row["patch"].encode()),
+                             "labels_hash": digest([sorted(row["FAIL_TO_PASS"]), sorted(row["PASS_TO_PASS"])])}
+                candidate_set.append(candidate)
+                report = {**candidate, **repeated_validation(adapter, repo, row)}
+                results.append(report)
                 if report["verdict"] != "validated":
                     continue
                 trace = compile_episode(work, repo, row, nonce)
-                if trace:
-                    if trace["hotspot"] not in shared_reads:
-                        shared_reads[trace["hotspot"]] = trace["shared_read"]
-                        plan["memory_seed"].append(trace["seed_memory"])
-                    plan["templates"].append({
-                        "hotspot": trace["hotspot"], "steps": trace["steps"],
-                        "task": item_id, "trace_provenance": "generated",
-                        "patch_provenance": {"kind": "borrowed", "licence": "MIT", "source": SMITH.name,
-                                             "revision": SMITH.revision, "record": item_id},
-                    })
-                    plan.setdefault("startup_probe", trace["probe"])
+                if not trace:
+                    report["verdict"] = "no_verifiable_changed_file"
+                    continue
+                if predecessor is not None and not cross_task_checked:
+                    reuse = cross_task_validation(adapter, repo, predecessor, row)
+                    report["cross_task"] = {"predecessor": predecessor["instance_id"], "verdict": reuse}
+                    if reuse != "validated":
+                        report["verdict"] = "cross_task_" + reuse
+                        continue
+                    cross_task_checked = True
+                predecessor = row
+                if trace["hotspot"] not in shared_reads:
+                    shared_reads[trace["hotspot"]] = trace["shared_read"]
+                    plan["memory_seed"].append(trace["seed_memory"])
+                plan["templates"].append({
+                    "hotspot": trace["hotspot"], "steps": trace["steps"],
+                    "task": item_id, "trace_provenance": "generated",
+                    "patch_provenance": {"kind": "borrowed", "licence": "MIT", "source": SMITH.name,
+                                         "revision": SMITH.revision, "record": item_id},
+                })
+                plan.setdefault("startup_probe", trace["probe"])
         finally:
             adapter.close()
         plan["views"][key] = repo.revision
         plan["repositories"].append({"key": key, "revision": repo.revision, "bundle": repo.bundle.name})
         if not any(result["repo"] == key and result["verdict"] == "validated" for result in results):
             print(f"{key}: no candidate validated", flush=True)
-    report = {"repositories": decisions, "tasks": results, "dataset": plan["dataset"]}
-    (args.output / "validation.json").write_bytes(canonical(report) + b"\n")
-    if not plan["templates"]:
-        raise SystemExit("No validated task could be compiled")
+    plan["dataset"]["candidate_set_sha256"] = digest({
+        "source": SMITH.name, "revision": SMITH.revision, "candidates": candidate_set
+    })
+    dropped = [row for row in results if row["verdict"] != "validated"]
+    plan["dataset"]["candidate_count"] = len(candidate_set)
+    plan["dataset"]["dropped_count"] = len(dropped)
     included = {template["hotspot"].split(":", 1)[0] for template in plan["templates"]}
     plan["dataset"]["included_repositories"] = sorted(included)
     if set(selected) != included or set(selected) != {repo.name for repo in SMITH_REPOS}:
@@ -268,6 +305,10 @@ def main():
     plan["dataset"]["workload_sha256"] = sha256(canonical({
         key: value for key, value in plan.items() if key != "environment"
     }))
+    report = {"repositories": decisions, "tasks": results, "dataset": plan["dataset"]}
+    (args.output / "validation.json").write_bytes(canonical(report) + b"\n")
+    if not plan["templates"]:
+        raise SystemExit("No validated task could be compiled")
     (args.output / "plan.json").write_bytes(canonical(plan) + b"\n")
     print(f'{len(plan["templates"])} tasks compiled from {len(results)} validated candidates')
 

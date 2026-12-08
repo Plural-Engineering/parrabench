@@ -19,3 +19,14 @@ wait through cutoff, and the result records their count.
 
 The sustained gate uses task admission wait p99, backlog slope, and the ratio
 of completions to arrivals. Use the full measurement window for a gate result.
+
+## Finding visibility
+
+Consumers poll the published key every 10 ms, subject to operation completion,
+until they observe the acknowledged version or a later verified version.
+Successful visibility lag runs from acknowledgement to the first matching
+reply. A consumer still without a matching reply at the deadline fails the
+freshness gate and contributes to the unobserved count. The operation latency
+distribution measures the first consumer read. The visibility distribution
+includes the time spent polling, and reports the unobserved count alongside
+its p99.

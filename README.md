@@ -130,7 +130,9 @@ repositories under test. Pass the same image to the validator and the fleet
 runner. The validator uses the pinned repositories listed in the provenance
 report. For each candidate it applies the bug patch, checks the exact labelled
 test outcomes, reverses the patch, and checks that the labelled tests pass.
-It emits a local plan for validated tasks along with the validation ledger.
+It also checks a sandbox reused across two different tasks when a repository
+has at least two eligible candidates. The validation ledger records each
+candidate verdict and a candidate set hash that is independent of those verdicts.
 
 ```sh
 uv run --no-project --with pyarrow==26.0.1 --with 'psycopg[binary,pool]' \
@@ -143,16 +145,21 @@ For a smaller development workload, add `--repo pallets/click` or
 `--limit-per-repo 3`. Replay plans can contain upstream snippets and test
 labels. Keep local plans and bundle caches with their applicable notices.
 
-`src/fleet_sweep.py` tests steady and startup at each size, doubles until the
+`src/fleet_sweep.py` tests steady, startup, and hotspot at each size, doubles until the
 first failure, and bisects to adjacent sizes. By default it requires three
-passing repetitions at a size and uses 20-minute measurement windows. The sweep records a sequential F=1 calibration to
-set the offered rate. A sweep that
+passing repetitions at a size and uses 20-minute measurement windows. The
+sweep calibrates each Poisson scenario at F=1, measuring every template once
+after a discarded warmup task. It reports the cycle time mean, median, and
+range alongside the evidence bundle used to set the offered rate. A sweep that
 reaches its configured ceiling reports a lower bound. The evidence bundles
 contain the raw measurements needed to recompute each result.
 
-Use `--hotspot` to change Zipf skew on shared reads and `--fanout` to change
-the number of dedicated peers reading each published finding. The runner logs
-acknowledgement-to-observation latency for these consumers.
+Startup, steady, and hotspot use two, three, and twenty dedicated consumers per
+finding, respectively. The hotspot scenario uses Zipf skew 1.4 by default on
+shared files, prior context, and finding keys. Use the sweep's `--hotspot` to
+override that skew. The runner polls for each published finding and reports
+acknowledgement-to-observation latency and the count unobserved by the deadline.
+Each run records its resident probe sandbox count alongside fleet size.
 
 See [fleet scoring](docs/FLEET_SCORING.md) for the operation latency and task
 admission clocks used in the result.

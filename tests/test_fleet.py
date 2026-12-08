@@ -120,14 +120,16 @@ class FleetTest(unittest.TestCase):
         try:
             with patch("fleet_runner.schedule", return_value=[0] * 4):
                 evidence = asyncio.run(replay(adapter, plan, fleet=4, seed=0, scenario="steady",
-                                              warmup=0, duration=.4, rate=1))
+                                              warmup=0, duration=.4, rate=1, fanout=2))
         finally:
             adapter.close()
         scope = [event for event in evidence["events"] if event["step"] == "employee-check"]
         self.assertEqual(evidence["manifest"]["probe_sandboxes"], 4)
-        self.assertEqual({agent: sum(row["agent"] == agent for row in scope)
-                          for agent in {row["agent"] for row in scope}},
-                         {"probe-stranger-employee-0": 2, "probe-stranger-employee-1": 2})
+        strangers = {row["agent"] for row in scope}
+        self.assertEqual(len(strangers), 2)
+        for agent in strangers:
+            self.assertRegex(agent, r"^agent-[a-f0-9]{32}$")
+            self.assertEqual(sum(row["agent"] == agent for row in scope), 2)
         checks = [event for event in evidence["events"]
                   if event["step"] in {"employee-check", "team-check", "leak"}]
         self.assertEqual(len(checks), 12)
@@ -139,6 +141,72 @@ class FleetTest(unittest.TestCase):
         self.assertEqual(result["checks"]["private edits"], 12)
         self.assertLess(result["operations"]["mem_get"]["p99_ns"], NS)
         self.assertLess(result["queue_p99_ns"], NS)
+
+    def test_visibility_polls_observe_delay_and_count_timeouts(self):
+        plan = fixture(checks=False)
+        plan["shared_reads"] = [{"finding_key": "findings/shared", "steps": []}]
+        plan["steps"] += [
+            {"id": "publish", "operation": "mem_put",
+             "args": {"key": "${finding_key}", "scope": "org", "value": "finding ${task}"},
+             "expect": {"publishes_finding": True}},
+            {"id": "consume", "operation": "mem_get", "actor": "peer", "after": "publish", "fanout": True,
+             "args": {"key": "${finding_key}"},
+             "expect": {"shared_finding": True, "ack": "publish", "bound_ns": 100_000_000, "visibility": True}},
+        ]
+
+        class DelayedFindings(NullAdapter):
+            def execute(self, agent, operation):
+                if operation.args.get("key") == "findings/shared":
+                    if operation.name == "mem_put":
+                        self.visible_at = time.monotonic() + self.delay
+                    elif time.monotonic() < self.visible_at:
+                        return Reply("missing")
+                return super().execute(agent, operation)
+
+        for delay in (.025, 1):
+            adapter = DelayedFindings()
+            adapter.delay = delay
+            adapter.org_setup([], plan["memory_seed"], plan)
+            try:
+                with patch("fleet_runner.schedule", return_value=[0, 0]):
+                    evidence = asyncio.run(replay(adapter, plan, fleet=2, seed=1, scenario="steady",
+                                                  warmup=0, duration=.3, rate=1))
+            finally:
+                adapter.close()
+            publication = [event for event in evidence["events"] if event["step"] == "publish"]
+            self.assertEqual([event["version"] for event in publication], [1, 2])
+            reads = [event for event in evidence["events"] if "visibility_polls" in event]
+            self.assertEqual(len(reads), 6)
+            self.assertTrue(all(event["visibility_polls"] for event in reads))
+            result = recompute(evidence)
+            visibility = result["publish_to_visible"]
+            if delay < 1:
+                self.assertEqual(visibility["count"], 6)
+                self.assertGreaterEqual(visibility["p99_ns"], 20_000_000)
+                self.assertEqual(visibility["unobserved"], 0)
+                self.assertTrue(result["gates"]["fresh"])
+            else:
+                self.assertEqual(visibility, {"count": 0, "p99_ns": None, "unobserved": 6})
+                self.assertFalse(result["gates"]["fresh"])
+
+    def test_calibration_measures_every_template_once_after_warmup(self):
+        plan = fixture(checks=False)
+        steps = plan.pop("steps")
+        plan["templates"] = [{"task": name, "steps": steps} for name in ("first", "second", "third", "fourth")]
+        adapter = NullAdapter()
+        adapter.org_setup([], plan["memory_seed"], plan)
+        try:
+            evidence = asyncio.run(replay(adapter, plan, fleet=1, seed=1, scenario="hotspot",
+                                          warmup=0, duration=1, rate=1, calibration=True))
+        finally:
+            adapter.close()
+        manifest = evidence["manifest"]
+        self.assertEqual(manifest["fanout"], 20)
+        self.assertEqual(manifest["calibration_template_ids"], ["first", "second", "third", "fourth"])
+        warmup, *measured = evidence["tasks"]
+        self.assertLessEqual(warmup["completed_ns"], manifest["start_ns"])
+        self.assertEqual(len(measured), 4)
+        self.assertEqual(recompute(evidence)["validated_tasks"], 4)
 
     def test_task_admission_wait_is_separate_from_operation_latency(self):
         plan = fixture(checks=False)

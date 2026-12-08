@@ -40,12 +40,14 @@ def score(manifest, events, tasks):
     checks = defaultdict(int)
     executor_lag = []
     visibility_lags = []
+    visibility_unobserved = 0
     for event in events:
         if event["task_scheduled_ns"] < start or event["scheduled_ns"] >= end:
             continue
         operation = event["operation"]
         if "publish_to_visible_ns" in event:
             visibility_lags.append(event["publish_to_visible_ns"])
+        visibility_unobserved += int(event.get("visibility_unobserved", False))
         if event.get("checked_gate"):
             checks[event["checked_gate"]] += 1
         if "executor_lag_ns" in event:
@@ -116,7 +118,8 @@ def score(manifest, events, tasks):
         "gates": flags, "passed": not invalid and not failing_gates,
         "measurement_valid": not invalid, "measurement_invalid_reasons": invalid,
         "checks": dict(checks),
-        "publish_to_visible": {"count": len(visibility_lags), "p99_ns": percentile(visibility_lags, .99)},
+        "publish_to_visible": {"count": len(visibility_lags), "p99_ns": percentile(visibility_lags, .99),
+                               **({"unobserved": visibility_unobserved} if manifest.get("schema", 0) >= 3 else {})},
         "first_failing_gate": next(iter(failing_gates), None),
         "failure_operations": {gate: sorted({event["operation"] for event in items})
                                for gate, items in failures.items() if items},
@@ -134,4 +137,5 @@ def score(manifest, events, tasks):
         "load_generator_cpu_fraction": cpu_fraction,
         "validated_tasks_per_hour": rate,
         "cost_per_validated_task": cost / rate if cost is not None and rate else None,
+        **({"probe_sandboxes": manifest["probe_sandboxes"]} if manifest.get("schema", 0) >= 3 else {}),
     }
