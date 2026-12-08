@@ -1,5 +1,7 @@
 import asyncio
+from threading import Barrier
 import unittest
+from unittest.mock import patch
 
 from fleet_controls import NullAdapter
 from fleet_runner import instantiate, recompute, replay, schedule
@@ -23,16 +25,22 @@ class FleetTest(unittest.TestCase):
         self.assertNotIn("value", step["expect"])
 
     def test_recompute_uses_scheduled_latency_and_raw_reply_hash(self):
-        plan = fixture()
+        plan = fixture(bound_seconds=0)
         adapter = NullAdapter()
         adapter.org_setup([], plan["memory_seed"], plan)
         try:
             evidence = asyncio.run(replay(adapter, plan, fleet=1, seed=1, scenario="steady",
-                                          warmup=0, duration=.15, rate=5))
+                                          warmup=0, duration=.3, rate=0.000001))
         finally:
             adapter.close()
         good = recompute(evidence)
-        self.assertTrue(good["passed"])
+        self.assertTrue(good["passed"], good)
+        self.assertEqual(good["checks"], {"private edits": 3, "fresh": 1})
+        evidence["manifest"]["arrival_schedule_lag_ns"] = [2_000_000]
+        delayed = recompute(evidence)
+        self.assertFalse(delayed["measurement_valid"])
+        self.assertFalse(delayed["passed"])
+        self.assertTrue(all(delayed["gates"].values()))
         for row in evidence["events"]:
             if row["operation"] == "read":
                 row["sent_ns"] = row["scheduled_ns"] + 60_000_000
@@ -43,6 +51,28 @@ class FleetTest(unittest.TestCase):
         self.assertFalse(bad["gates"]["correct"])
         self.assertFalse(bad["gates"]["fast shared reads"])
         self.assertEqual(bad["operations"]["read"]["p99_ns"], 61_000_000)
+
+    def test_dispatch_has_capacity_beyond_default_thread_pool_size(self):
+        plan = fixture(checks=False)
+        plan["steps"] = plan["steps"][:1]
+        fleet = 40
+        barrier = Barrier(fleet)
+
+        class ConcurrentAdapter(NullAdapter):
+            def execute(self, agent, operation):
+                barrier.wait(timeout=1)
+                return super().execute(agent, operation)
+
+        adapter = ConcurrentAdapter()
+        adapter.org_setup([], plan["memory_seed"], plan)
+        try:
+            with patch("fleet_runner.schedule", return_value=[0] * fleet):
+                evidence = asyncio.run(replay(adapter, plan, fleet=fleet, seed=0, scenario="steady",
+                                              warmup=0, duration=.4, rate=1))
+        finally:
+            adapter.close()
+        self.assertEqual(len(evidence["events"]), fleet)
+        self.assertTrue(all(row["status"] == "ok" for row in evidence["events"]))
 
     def test_sweep_brackets_failure_and_distinguishes_a_ceiling(self):
         tried = []
@@ -58,4 +88,6 @@ class FleetTest(unittest.TestCase):
     def test_empty_windows_cannot_pass(self):
         result = score({"start_ns": 0, "end_ns": NS}, [], [])
         self.assertFalse(result["passed"])
+        self.assertFalse(result["gates"]["private edits"])
+        self.assertFalse(result["gates"]["fresh"])
         self.assertEqual(set(result["missing_reads"]), {"read", "mem_get", "search"})

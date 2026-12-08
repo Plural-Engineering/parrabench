@@ -13,6 +13,7 @@ from fleet_conventional import ConventionalAdapter
 from fleet_dataset import Cache, SMITH, SMITH_REPOS, sha256, smith_candidates
 from fleet_runner import canonical, digest, pytest_outcomes
 from fleet_score import NS
+from fleet_verify import workload_checks
 
 
 PYTEST_WITNESS = """
@@ -133,12 +134,10 @@ def compile_episode(work, repo, row, seed_key, nonce):
     read = {"args": arguments, "expect": {"value": {"bytes": base64.b64encode(content).decode()}}}
     filename = path.rsplit("/", 1)[-1]
     notice = f"Validated repair for {row['instance_id']}"
-    canary = "private-${seed}-${agent}-${task}"
     finding_key = "finding/" + nonce + "/${task}"
-    personal_key = "personal/" + nonce + "/${task}"
     patch = {"repo": repo.key, "patch": row["patch"]}
     labels = sorted(set(row["FAIL_TO_PASS"]) | set(row["PASS_TO_PASS"]))
-    visibility = {"value": {"version": 1, "value": notice}, "ack": "publish",
+    visibility = {"value": {"version": 1, "value": notice}, "ack": "finding-publish",
                   "min_version": 1, "bound_ns": 2 * NS}
     return {
         "hotspot": f"{repo.key}:{path}",
@@ -155,23 +154,13 @@ def compile_episode(work, repo, row, seed_key, nonce):
              "offset_s": .25, "after": "bug"},
             {"id": "test", "operation": "exec", "args": tests_step(repo.key, labels),
              "expect": {"exit": 0, "test_outcomes_hash": digest(dict.fromkeys(labels, "passed"))}},
-            {"id": "canary", "operation": "write",
-             "args": {"repo": repo.key, "path": ".parrabench/${task}-" + nonce,
-                      "data": canary}},
-            {"id": "witness", "operation": "search", "actor": "witness", "after": "canary",
-             "args": {"repo": repo.key, "glob": ".parrabench/*", "needle": canary},
-             "expect": {"value": [], "gate": "private edits"}},
-            {"id": "publish", "operation": "mem_put",
+            {"id": "finding-publish", "operation": "mem_put",
              "args": {"key": finding_key, "scope": "org", "expect_version": 0, "value": notice}},
-            {"id": "consume", "operation": "mem_get", "actor": "peer", "after": "publish",
+            {"id": "consume", "operation": "mem_get", "actor": "peer", "after": "finding-publish",
              "args": {"key": finding_key},
              "expect": visibility},
-            {"id": "consume-bound", "operation": "mem_get", "actor": "peer", "after": "publish",
-             "after_seconds": 2.05, "args": {"key": finding_key}, "expect": visibility},
-            {"id": "personal", "operation": "mem_put",
-             "args": {"key": personal_key, "scope": "employee", "expect_version": 0, "value": "private"}},
-            {"id": "denied", "operation": "mem_get", "actor": "stranger", "after": "personal",
-             "args": {"key": personal_key}, "expect": {"statuses": ["denied"], "gate": "private edits"}},
+
+            *workload_checks(repo.key, namespace=nonce),
         ],
         "seed_memory": {"key": seed_key, "scope": "org", "value": f"Prior task mappings for {filename}"},
     }

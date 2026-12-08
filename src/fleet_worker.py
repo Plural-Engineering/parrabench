@@ -7,6 +7,9 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
+
+from telemetry import Telemetry
 
 
 ROOT = Path("/work")
@@ -85,6 +88,8 @@ def bundle(name, args):
 
 
 def main():
+    telemetry = Telemetry()
+    last_sample = 0
     for line in sys.stdin:
         request = json.loads(line)
         try:
@@ -96,6 +101,11 @@ def main():
         except (ValueError, OSError, subprocess.SubprocessError) as error:
             details = getattr(error, "stderr", None)
             result = {"status": "error", "value": details.decode(errors="replace") if details else str(error)}
+        now = time.monotonic()
+        if now - last_sample >= 1:
+            telemetry.sample("periodic")
+            result["resource_sample"] = telemetry.samples.pop()
+            last_sample = now
         print(json.dumps(result), flush=True)
 
 

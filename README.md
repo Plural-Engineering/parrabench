@@ -108,17 +108,16 @@ python3 src/fleet_verify.py fixture ./fleet-fixture
 uv run --no-project --with 'psycopg[binary,pool]' python src/fleet_runner.py \
   ./fleet-fixture/plan.json ./fleet-smoke.json \
   --tool-image parrabench:fleet-tool-dev --postgres-image postgres:17-alpine \
-  --fleet 1 --seed 7 --scenario steady --warmup 0 --duration 6 --rate 10
+  --fleet 1 --seed 7 --scenario steady --warmup 0 --duration 6 --rate 0.000001
 python3 src/fleet_verify.py recompute ./fleet-smoke.json
 python3 src/fleet_verify.py controls
 ```
 
-Use `fleet_verify.py diagnose` with the fixture plan, output path and the same
-two images to run the isolation, scope, compare-and-set and freshness
-witnesses against Docker and PostgreSQL. The controls run witnesses in three
-synthetic sandboxes and check their intended failure independently. The
-Docker adapter shares immutable image layers across matching snapshots.
-Each sandbox has its own writable layer and a persistent tool process.
+The controls and the generated fixture exercise isolation, scope,
+compare-and-set, and freshness through the same replay runner. Two additional
+witness sandboxes supply coverage even when the measured fleet has one agent.
+The Docker adapter shares immutable image layers across matching snapshots,
+and each sandbox has its own writable layer and persistent tool process.
 
 ### Validate a source-backed workload
 

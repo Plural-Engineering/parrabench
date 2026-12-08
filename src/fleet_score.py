@@ -37,10 +37,16 @@ def score(manifest, events, tasks):
     queues = []
     errors = defaultdict(int)
     failures = defaultdict(list)
+    checks = defaultdict(int)
+    executor_lag = []
     for event in events:
         if event["task_scheduled_ns"] < start or event["scheduled_ns"] >= end:
             continue
         operation = event["operation"]
+        if event.get("checked_gate"):
+            checks[event["checked_gate"]] += 1
+        if "executor_lag_ns" in event:
+            executor_lag.append(event["executor_lag_ns"])
         ok = event["verdict"] == "ok"
         errors[operation] += int(not ok)
         if not ok:
@@ -77,10 +83,19 @@ def score(manifest, events, tasks):
                   if name in metrics and metrics[name]["p99_ns"] > limit]
     fidelity = validated / len(completed) if completed else 0.0
     completion_rate = len(completed) / len(active) if active else 0.0
+    arrival_lag_p99 = percentile(manifest.get("arrival_schedule_lag_ns", []), .99)
+    executor_lag_p99 = percentile(executor_lag, .99)
+    load_cpu = manifest.get("load_generator_cpu_seconds")
+    cpu_fraction = load_cpu / duration if load_cpu is not None else None
+    invalid = [name for name, value, limit in (
+        ("arrival scheduling", arrival_lag_p99, 1_000_000),
+        ("executor dispatch", executor_lag_p99, 1_000_000),
+        ("load generator CPU", cpu_fraction, .5),
+    ) if value is None or value >= limit]
     flags = {
-        "private edits": not failures["private edits"],
+        "private edits": bool(checks["private edits"]) and not failures["private edits"],
         "correct": not failures["correct"] and fidelity >= .99,
-        "fresh": not failures["fresh"],
+        "fresh": bool(checks["fresh"]) and not failures["fresh"],
         "fast shared reads": not (missing_reads or slow_reads),
         "sustained": completion_rate >= .99 and growth <= .01 * len(active) / duration
                      and p99_queue is not None and p99_queue <= 5 * NS,
@@ -88,7 +103,9 @@ def score(manifest, events, tasks):
     rate = validated * 3600 / duration
     cost = manifest.get("budget_dollars_per_hour")
     return {
-        "gates": flags, "passed": all(flags.values()),
+        "gates": flags, "passed": not invalid and all(flags.values()),
+        "measurement_valid": not invalid, "measurement_invalid_reasons": invalid,
+        "checks": dict(checks),
         "first_failing_gate": next((gate for gate in GATES if not flags[gate]), None),
         "failure_operations": {gate: sorted({event["operation"] for event in items})
                                for gate, items in failures.items() if items},
@@ -97,7 +114,9 @@ def score(manifest, events, tasks):
         "arrivals": len(active), "completions": len(completed), "validated_tasks": validated,
         "replay_fidelity": fidelity, "completion_rate": completion_rate,
         "backlog": backlog, "backlog_growth_per_second": growth,
-        "arrival_schedule_lag_p99_ns": percentile(manifest.get("arrival_schedule_lag_ns", []), .99),
+        "arrival_schedule_lag_p99_ns": arrival_lag_p99,
+        "executor_dispatch_lag_p99_ns": executor_lag_p99,
+        "load_generator_cpu_fraction": cpu_fraction,
         "validated_tasks_per_hour": rate,
         "cost_per_validated_task": cost / rate if cost is not None and rate else None,
     }

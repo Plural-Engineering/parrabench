@@ -67,6 +67,8 @@ def sweep(args):
                 card = recompute(bundle)
                 if card != bundle["result"] or completed.returncode != int(not card["passed"]):
                     raise ValueError(f"Runner and recompute disagree for {output}")
+                if not card["measurement_valid"]:
+                    raise RuntimeError(f"Load generator invalidated {output}: {card['measurement_invalid_reasons']}")
                 runs.append({"file": output.name, "sha256": hashlib.sha256(data).hexdigest(),
                              "result": card})
             results[fleet][scenario] = {

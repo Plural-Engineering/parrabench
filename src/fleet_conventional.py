@@ -39,6 +39,7 @@ class Sandbox:
     process: subprocess.Popen
     revisions: dict
     io_timeout: float = 190
+    resource_sample: tuple | None = None
 
 
 class ConventionalAdapter:
@@ -125,9 +126,10 @@ class ConventionalAdapter:
                 self._git(context, "clone", "--no-checkout", "--no-hardlinks", "--", str(self.bare[repo]), str(checkout))
                 self._git(checkout, "checkout", "--detach", revision)
                 self._git(checkout, "remote", "remove", "origin")
-            shutil.copyfile(Path(__file__).with_name("fleet_worker.py"), context / "fleet_worker.py")
+            for module in ("fleet_worker.py", "telemetry.py"):
+                shutil.copyfile(Path(__file__).with_name(module), context / module)
             (context / "Dockerfile").write_text(
-                f"FROM {self.tool_image}\nCOPY work/ /work/\nCOPY fleet_worker.py /fleet_worker.py\n"
+                f"FROM {self.tool_image}\nCOPY work/ /work/\nCOPY fleet_worker.py telemetry.py /\n"
             )
             self._docker("build", "--quiet", "--tag", tag, "--label", self.label, str(context))
         self.platform_images[key] = tag
@@ -191,6 +193,8 @@ class ConventionalAdapter:
                 proc.kill()
             raise
         result = json.loads(response)
+        if "resource_sample" in result:
+            sandbox.resource_sample = (time.monotonic_ns(), result["resource_sample"])
         return Reply(result["status"], result.get("value"))
 
     def execute(self, agent, operation):
@@ -303,17 +307,19 @@ class ConventionalAdapter:
             "postgres_image_id": self._docker("image", "inspect", "--format", "{{.Id}}", self.postgres_image),
             "source_sha256": {file: hashlib.sha256(Path(__file__).with_name(file).read_bytes()).hexdigest()
                               for file in ("fleet_adapter.py", "fleet_conventional.py", "fleet_worker.py",
-                                           "fleet_runner.py", "fleet_score.py")},
+                                           "fleet_runner.py", "fleet_score.py", "telemetry.py")},
         }
 
     def stats(self):
-        names = [sandbox.name for sandbox in self.sandboxes.copy().values()]
-        if self.database:
-            names.append(self.database)
-        if not names:
-            return {"containers": []}
-        samples = self._docker("stats", "--no-stream", "--format", "{{json .}}", *names)
-        return {"containers": [json.loads(row) for row in samples.splitlines()]}
+        sampled = {}
+        now = time.monotonic_ns()
+        for agent, sandbox in self.sandboxes.copy().items():
+            snapshot = sandbox.resource_sample
+            if snapshot is not None:
+                received, data = snapshot
+                sampled[agent] = {"age_ns": now - received, **data}
+        return {"method": "worker cgroup samples", "sandboxes": sampled,
+                "database_telemetry": "unavailable"}
 
     def close(self):
         try:
