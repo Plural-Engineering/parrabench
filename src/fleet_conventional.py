@@ -4,11 +4,14 @@ import base64
 from dataclasses import dataclass
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
+import selectors
 import shutil
 import subprocess
 import tempfile
+import time
 from threading import RLock
 import time
 from uuid import uuid4
@@ -35,6 +38,7 @@ class Sandbox:
     name: str
     process: subprocess.Popen
     revisions: dict
+    io_timeout: float = 190
 
 
 class ConventionalAdapter:
@@ -134,7 +138,9 @@ class ConventionalAdapter:
         self._docker("run", "-d", "--name", name, "--label", self.label,
                      "--network", self.label, "--entrypoint", "sleep", image, "infinity")
         proc = subprocess.Popen(["docker", "exec", "-i", name, "python3", "-u", "/fleet_worker.py"],
-                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0)
+        os.set_blocking(proc.stdin.fileno(), False)
+        os.set_blocking(proc.stdout.fileno(), False)
         self.sandboxes[identity.agent] = Sandbox(identity, name, proc, revisions)
 
     def sandbox_create(self, identity, views):
@@ -150,18 +156,41 @@ class ConventionalAdapter:
     def sandbox_destroy(self, agent):
         sandbox = self.sandboxes[agent]
         self._docker("rm", "-f", "-v", sandbox.name)
-        sandbox.process.communicate(timeout=10)
+        sandbox.process.wait(timeout=10)
+        sandbox.process.stdin.close()
+        sandbox.process.stdout.close()
         del self.sandboxes[agent]
         return Reply()
 
     def _worker(self, sandbox, operation):
         proc = sandbox.process
-        proc.stdin.write(json.dumps({"name": operation.name, "args": operation.args}) + "\n")
-        proc.stdin.flush()
-        line = proc.stdout.readline()
-        if not line:
-            raise RuntimeError(f"Tool process vanished in {sandbox.name}")
-        result = json.loads(line)
+        request = memoryview((json.dumps({"name": operation.name, "args": operation.args}) + "\n").encode())
+        response = bytearray()
+        deadline = time.monotonic() + sandbox.io_timeout
+        try:
+            with selectors.DefaultSelector() as selector:
+                selector.register(proc.stdin, selectors.EVENT_WRITE)
+                selector.register(proc.stdout, selectors.EVENT_READ)
+                while not response.endswith(b"\n"):
+                    remaining = deadline - time.monotonic()
+                    ready = selector.select(remaining) if remaining > 0 else []
+                    if not ready:
+                        raise TimeoutError(f"Tool response timed out in {sandbox.name}")
+                    for key, mask in ready:
+                        if mask == selectors.EVENT_WRITE:
+                            request = request[os.write(key.fd, request):]
+                            if not request:
+                                selector.unregister(key.fileobj)
+                        else:
+                            chunk = os.read(key.fd, 65536)
+                            if not chunk:
+                                raise RuntimeError(f"Tool process vanished in {sandbox.name}")
+                            response.extend(chunk)
+        except (OSError, RuntimeError):
+            if proc.poll() is None:
+                proc.kill()
+            raise
+        result = json.loads(response)
         return Reply(result["status"], result.get("value"))
 
     def execute(self, agent, operation):
