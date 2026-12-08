@@ -28,6 +28,8 @@ CREATE TABLE memory (
     tags text[] NOT NULL
 );
 """
+POOL_MIN_SIZE = 24
+POOL_MAX_SIZE = 64
 ALLOWED = "(scope = 'org' OR (scope = 'team' AND owner = %s) OR (scope = 'employee' AND owner = %s))"
 
 
@@ -101,7 +103,7 @@ class ConventionalAdapter:
         port = self._docker("port", self.database, "5432/tcp").rsplit(":", 1)[1]
         self.pool = self.pool_type(
             f"host=127.0.0.1 port={port} user=postgres password={password} dbname=postgres connect_timeout=3",
-            min_size=1, max_size=16, open=False,
+            min_size=POOL_MIN_SIZE, max_size=POOL_MAX_SIZE, kwargs={"autocommit": True}, open=False,
         )
         self.pool.open(wait=True, timeout=30)
         with self.pool.connection() as conn:
@@ -291,34 +293,39 @@ class ConventionalAdapter:
                     return Reply("missing")
                 allowed, version, value = row
                 return Reply(value={"version": version, "value": value}) if allowed else Reply("denied")
-            # The transaction locks key creation as well as updates, so concurrent
-            # writers to a previously missing key obey the same CAS contract.
-            conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (key,))
-            row = conn.execute(f"SELECT {ALLOWED},version,scope FROM memory WHERE key=%s",
-                               (*scopes, key)).fetchone()
-            scope = args["scope"]
-            if scope not in {"org", "team", "employee"}:
-                return Reply("error", "Unknown memory scope")
-            if row and (not row[0] or scope != row[2]):
-                return Reply("denied")
-            version = row[1] if row else 0
-            if version != args["expect_version"]:
-                return Reply("conflict")
-            owner = "" if scope == "org" else getattr(identity, scope)
-            conn.execute(
-                "INSERT INTO memory VALUES (%s,%s,%s,%s,%s::jsonb,%s) "
-                "ON CONFLICT (key) DO UPDATE SET version=excluded.version,value=excluded.value,tags=excluded.tags",
-                (key, scope, owner, version + 1, json.dumps(args["value"]), args.get("tags", [])),
-            )
-            return Reply(value={"version": version + 1, "value": args["value"]})
+            with conn.transaction():
+                # The transaction locks key creation as well as updates, so concurrent
+                # writers to a previously missing key obey the same CAS contract.
+                conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (key,))
+                row = conn.execute(f"SELECT {ALLOWED},version,scope FROM memory WHERE key=%s",
+                                   (*scopes, key)).fetchone()
+                scope = args["scope"]
+                if scope not in {"org", "team", "employee"}:
+                    return Reply("error", "Unknown memory scope")
+                if row and (not row[0] or scope != row[2]):
+                    return Reply("denied")
+                version = row[1] if row else 0
+                if version != args["expect_version"]:
+                    return Reply("conflict")
+                owner = "" if scope == "org" else getattr(identity, scope)
+                conn.execute(
+                    "INSERT INTO memory VALUES (%s,%s,%s,%s,%s::jsonb,%s) "
+                    "ON CONFLICT (key) DO UPDATE SET version=excluded.version,value=excluded.value,tags=excluded.tags",
+                    (key, scope, owner, version + 1, json.dumps(args["value"]), args.get("tags", [])),
+                )
+                return Reply(value={"version": version + 1, "value": args["value"]})
 
     def configuration(self):
+        from psycopg import pq
+
         hardware = json.loads(self._docker("info", "--format",
             '{"cpus":{{.NCPU}},"memory_bytes":{{.MemTotal}},"architecture":{{json .Architecture}},'
             '"storage_driver":{{json .Driver}},"engine_version":{{json .ServerVersion}}}'))
         tool = json.loads(self._docker("image", "inspect", self.tool_image))[0]
         return {
             "adapter": "conventional",
+            "psycopg_impl": pq.__impl__,
+            "postgres_pool": {"min": POOL_MIN_SIZE, "max": POOL_MAX_SIZE, "autocommit_reads": True},
             "tool_image_digests": sorted(tool.get("RepoDigests") or []),
             "hardware": hardware,
             "tool_image_id": tool["Id"],
