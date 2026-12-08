@@ -1,17 +1,18 @@
 """Audit pinned fleet inputs and enumerate candidates with their licence decisions."""
 
 import argparse
-from collections import Counter, defaultdict
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+import csv
 from dataclasses import dataclass
 import hashlib
 import json
 import os
+import io
+import re
 from pathlib import Path
 import subprocess
 import tempfile
-
-from pyarrow.parquet import ParquetFile
 
 
 ALLOWLIST = frozenset({"MIT", "BSD-2-Clause", "BSD-3-Clause", "Apache-2.0", "ISC"})
@@ -49,27 +50,35 @@ class Repository:
     file: str
     licence: str
     wording: str = ""
-    fallback_tag: str | None = None
+    fallback_revision: str | None = None
+    licence_blob: str | None = None
 
     def evidence(self, cache):
         evidence = []
         for revision in self.revisions:
             url = f"https://raw.githubusercontent.com/{self.name}/{revision}/{self.file}"
             file = cache.get(url, absent_ok=True)
-            if file is None and self.fallback_tag:
-                file = cache.git_file(self.name, self.fallback_tag, revision, self.file, url)
-                url = f"https://github.com/{self.name}/blob/{revision}/{self.file}"
+            evidence_revision = revision
+            if file is None and self.fallback_revision:
+                evidence_revision = self.fallback_revision
+                url = f"https://raw.githubusercontent.com/{self.name}/{evidence_revision}/{self.file}"
+                file = cache.get(url, absent_ok=True)
             wording = self.wording or APPROVED_WORDING.get(self.licence, "")
-            found = file is not None and wording and compact(wording) in compact(file.read_text())
+            data = file.read_bytes() if file else None
+            blob = git_blob(data) if data is not None else None
+            found = bool(data and wording and compact(wording) in compact(data.decode()))
+            if self.licence_blob and blob != self.licence_blob:
+                found = False
             evidence.append({
-                "revision": revision, "file": self.file, "url": url,
+                "revision": evidence_revision, "workload_revision": revision, "file": self.file, "url": url,
+                "git_blob": blob, "fallback_revision": self.fallback_revision,
                 "wording": wording if found else "No matching licence wording at this path.",
                 "sha256": sha256(file.read_bytes()) if file else None,
                 "confirmed": bool(found),
             })
         return {
             "name": self.name, "licence": self.licence,
-            "allowed": self.licence in ALLOWLIST and all(item["confirmed"] for item in evidence),
+            "allowed": licence_allowed(self.licence) and all(item["confirmed"] for item in evidence),
             "evidence": evidence,
         }
 
@@ -79,18 +88,53 @@ SMITH_REPOS = (
     Repository("pallets/jinja", ("ada0a9a6fc265128b46949b5144d2eaa55e6df2c",), "LICENSE.txt", "BSD-3-Clause"),
     Repository("pydantic/pydantic", ("acb0f10fda1c78441e052c57b4288bc91431f852",), "LICENSE", "MIT"),
     Repository("encode/starlette", ("db5063c26030e019f7ee62aef9a1b564eca9f1d6",), "LICENSE.md", "BSD-3-Clause"),
-    Repository("tobymao/sqlglot", ("036601ba9cbe4d175d6a9d38bc27587eab858968",), "LICENSE", "MIT"),
+    Repository("tobymao/sqlglot", ("036601ba9cbe4d175d6a9d38bc27587eab858968",), "LICENSE", "MIT",
+               fallback_revision="3b0ea4d919c912adc6df0151136bd60c82a689f2",
+               licence_blob="1218e4a600a698d61b1bdc4f697a357f0c7535e3"),
 )
 
-MILESTONE_REPOS = (
-    Repository("BurntSushi/ripgrep", ("4649aa9700619f94cf9c66876e9549d83420e16c", "3a612f88b805e14aef45bfa43e25a54abc6297fc"), "COPYING", "MIT", "This project is dual-licensed under the Unlicense and MIT licenses."),
-    Repository("apache/dubbo", ("c3b51be2080d8693bce1ac8a244ee8f9c5feaae9", "f1585880bee4ca7776f44380c47c994217721ffe"), "LICENSE", "Apache-2.0"),
-    Repository("element-hq/element-web", ("324dd5a858a80af89a84a74b2fe4ed1d4dd5c132", "1fdd313ae9157d9f8272648eda435cb4196f82bb"), "LICENSE-AGPL-3.0", "AGPL-3.0-only", "GNU AFFERO GENERAL PUBLIC LICENSE", "v1.11.95"),
-    Repository("navidrome/navidrome", ("4909232e8fc58411c0ce306eb78bb25b61bf1d29", "9dbe0c183efce2eb040bade7c02a1bb7117972e2"), "LICENSE", "GPL-3.0-only", "GNU GENERAL PUBLIC LICENSE"),
-    Repository("nushell/nushell", ("1b01625e1e9af2a1e3e51b3c26565644975c8228", "da141be11b3acaa55b39321e5f9651d02aa2ed6f"), "LICENSE", "MIT"),
-    Repository("scikit-learn/scikit-learn", ("156ef141f3b270edb06c8ae9af37c55253c0aabe", "1fecc100315d2849df114b101d4ea6d5c0977eb5"), "COPYING", "BSD-3-Clause"),
-    Repository("zeromicro/go-zero", ("07e3e14c0e2e9c5c5decff8a235404e1cb9b4cef", "75941aedd47a439c91572b4bf3dfec6b4beca028"), "LICENSE", "MIT"),
-)
+MILESTONE_REPOS = {
+    "BurntSushi_ripgrep_14.1.1_15.0.0": ("BurntSushi/ripgrep", "COPYING", "MIT",
+                                        "This project is dual-licensed under the Unlicense and MIT licenses."),
+    "apache_dubbo_dubbo-3.3.3_dubbo-3.3.6": ("apache/dubbo", "LICENSE", "Apache-2.0", ""),
+    "element-hq_element-web_v1.11.95_v1.11.97": ("element-hq/element-web", "LICENSE-AGPL-3.0", "AGPL-3.0-only",
+                                                "GNU AFFERO GENERAL PUBLIC LICENSE"),
+    "navidrome_navidrome_v0.57.0_v0.58.0": ("navidrome/navidrome", "LICENSE", "GPL-3.0-only", "GNU GENERAL PUBLIC LICENSE"),
+    "nushell_nushell_0.106.0_0.108.0": ("nushell/nushell", "LICENSE", "MIT", ""),
+    "scikit-learn_scikit-learn_1.5.2_1.6.0": ("scikit-learn/scikit-learn", "COPYING", "BSD-3-Clause", ""),
+    "zeromicro_go-zero_v1.6.0_v1.9.3": ("zeromicro/go-zero", "LICENSE", "MIT", ""),
+}
+
+# Handoff Debt THIRD_PARTY_NOTICES.md, "Repository material".
+HANDOFF_LICENCES = {
+    "astropy__astropy": ("BSD-3-Clause", "BSD 3-clause"),
+    "django__django": ("BSD-3-Clause", "BSD 3-clause"),
+    "matplotlib__matplotlib": ("Matplotlib", "Matplotlib license"),
+    "mwaskom__seaborn": ("BSD-3-Clause", "BSD 3-clause"),
+    "psf__requests": ("Apache-2.0", "Apache 2.0"),
+    "pydata__xarray": ("Apache-2.0", "Apache 2.0"),
+    "pylint-dev__pylint": ("GPL-2.0-or-later", "GPL 2.0 or later"),
+    "pytest-dev__pytest": ("MIT", "MIT"),
+    "scikit-learn__scikit-learn": ("BSD-3-Clause", "BSD 3-clause"),
+    "sphinx-doc__sphinx": ("BSD-2-Clause", "BSD 2-clause"),
+    "sympy__sympy": ("BSD-3-Clause", "BSD 3-clause"),
+}
+HANDOFF_STRUCTURE = {
+    "runs": ("run_id", "instance_id", "subset", "role", "predecessor", "successor", "initial_run_id",
+             "checkpoint_id", "checkpoint_kind", "handoff_view", "attempt", "validation_passed",
+             "agent_events", "prompt_tokens", "completion_tokens", "agent_seconds",
+             "validation_seconds", "total_seconds"),
+    "handoffs": ("run_id", "instance_id", "checkpoint_id", "handoff_view"),
+    "checkpoints": ("initial_run_id", "instance_id", "predecessor", "checkpoint_id", "checkpoint_kind", "step"),
+}
+
+
+def licence_allowed(licence):
+    return licence in ALLOWLIST
+
+
+def git_blob(data):
+    return hashlib.sha1(b"blob " + str(len(data)).encode() + b"\0" + data).hexdigest()
 
 
 def sha256(data):
@@ -130,22 +174,110 @@ class Cache:
                 pass
         return target
 
-    def git_file(self, repo, tag, revision, file, url):
-        """Fall back when GitHub serves a tag through Git but raw returns 404."""
-        target = self.directory / sha256((url + "#git").encode())
-        if not target.exists():
-            with tempfile.TemporaryDirectory(dir=self.directory) as work:
-                subprocess.run(
-                    ["git", "-c", "advice.detachedHead=false", "clone", "--quiet",
-                     "--no-checkout", "--depth", "1", "--branch", tag,
-                     f"https://github.com/{repo}.git", work], check=True,
-                )
-                got = subprocess.check_output(["git", "-C", work, "rev-parse", "HEAD"], text=True).strip()
-                if got != revision:
-                    raise ValueError(f"{repo}:{tag} moved from {revision} to {got}")
-                data = subprocess.check_output(["git", "-C", work, "show", f"{revision}:{file}"])
-                target.write_bytes(data)
-        return target
+def git(work, *args, input=None):
+    return subprocess.check_output(["git", "-C", str(work), *args], input=input, timeout=180)
+
+
+def milestone_checkout(cache):
+    path = cache.directory / "milestone" / "SWE-Milestone-data"
+    if not (path / ".git").is_dir():
+        path.mkdir(parents=True, exist_ok=True)
+        git(path, "init", "--quiet")
+        git(path, "fetch", "--quiet", "--depth", "1",
+            f"https://huggingface.co/datasets/{MILESTONE.name}", MILESTONE.revision)
+    git(path, "cat-file", "-e", f"{MILESTONE.revision}^{{commit}}")
+    return path
+
+
+def milestone_inputs(dataset, directory):
+    revision = MILESTONE.revision
+    paths = git(dataset, "ls-tree", "-r", "--name-only", revision, directory).decode().splitlines()
+    wanted = [path for path in paths if path.endswith(("/metadata.json", "/milestones.csv", "/Dockerfile"))]
+    refs, snapshots = set(), set()
+    inputs = []
+    root_meta = f"{directory}/metadata.json"
+    root_csv = f"{directory}/milestones.csv"
+    base_file = f"{directory}/dockerfiles/base/Dockerfile"
+    for path in wanted:
+        data = git(dataset, "show", f"{revision}:{path}")
+        text = data.decode()
+        candidates = []
+        if path == root_meta:
+            meta = json.loads(text)
+            for node in [meta, *meta.get("milestones", [])]:
+                candidates.append(node.get("base_commit", ""))
+                for boundary in ("start", "end"):
+                    candidates.append(node.get(f"commit_sha_{boundary}_original", ""))
+                    pin = node.get(f"commit_sha_{boundary}")
+                    if pin and node.get(f"tag_name_{boundary}", "").startswith("milestone-"):
+                        snapshots.add(pin)
+                    else:
+                        candidates.append(pin)
+                commits = node.get("commits", "")
+                candidates.extend(commits if isinstance(commits, list) else re.findall(r"[0-9a-f]{7,40}", commits))
+        elif path == root_csv:
+            for row in csv.DictReader(io.StringIO(text)):
+                candidates.extend(re.findall(r"[0-9a-f]{7,40}", row["commits"]))
+        elif "/dockerfiles/" in path:
+            candidates = re.findall(r"(?:git checkout(?: --[a-z-]+)* (?:-- )?|target commit )([0-9a-f]{7,40})\b", text)
+        if path in {root_meta, root_csv, base_file} or candidates:
+            inputs.append({"file": path, "sha256": sha256(data)})
+        valid = {pin for pin in candidates if isinstance(pin, str) and re.fullmatch(r"[0-9a-f]{7,40}", pin)}
+        if path == base_file and not valid:
+            raise ValueError(f"No upstream checkout pin found in {path}")
+        refs.update(valid)
+    if not refs or not {root_meta, root_csv, base_file}.issubset({item["file"] for item in inputs}):
+        raise ValueError(f"Incomplete milestone inputs for {directory}")
+    return sorted(refs), inputs, sorted(snapshots - refs)
+
+
+def git_objects(repo, expressions):
+    output = subprocess.check_output(
+        ["git", "-C", str(repo), "cat-file", "--batch-check=%(objectname) %(objecttype)"],
+        input=("\n".join(expressions) + "\n").encode(),
+        env={**os.environ, "GIT_NO_LAZY_FETCH": "1"}, timeout=80,
+    ).decode().splitlines()
+    return [line.split() for line in output]
+
+
+def milestone_evidence(cache, dataset, directory, details):
+    name, file, licence, wording = details
+    wording = wording or APPROVED_WORDING[licence]
+    pins, inputs, snapshots = milestone_inputs(dataset, directory)
+    bare = cache.directory / "milestone" / (name.rsplit("/", 1)[1] + ".git")
+    if not bare.is_dir():
+        git(bare.parent, "clone", "--quiet", "--bare", "--filter=blob:none", f"https://github.com/{name}.git", str(bare.resolve()))
+    expressions = [f"{pin}^{{commit}}" for pin in pins]
+    objects = git_objects(bare, expressions)
+    for pin, obj in zip(pins, objects, strict=True):
+        if obj[-1] != "commit" and len(pin) == 40:
+            subprocess.run(["git", "-C", str(bare), "fetch", "--quiet", "--no-tags", "origin", pin],
+                           capture_output=True, timeout=180)
+    objects = git_objects(bare, expressions)
+    unknown = [pin for pin, obj in zip(pins, objects, strict=True) if obj[-1] != "commit"]
+    revisions = sorted({obj[0] for obj in objects if obj[-1] == "commit"})
+    evidence = {}
+    for rev in revisions:
+        blob = git(bare, "ls-tree", rev, "--", file).decode().split()
+        if len(blob) < 3 or blob[1] != "blob":
+            unknown.append(rev)
+            continue
+        oid = blob[2]
+        if oid not in evidence:
+            data = git(bare, "cat-file", "blob", oid)
+            confirmed = compact(wording) in compact(data.decode())
+            evidence[oid] = {
+                "revision": rev, "file": file, "url": f"https://raw.githubusercontent.com/{name}/{rev}/{file}",
+                "wording": wording if confirmed else "Expected licence wording absent.",
+                "git_blob": oid, "sha256": sha256(data), "confirmed": confirmed, "revisions": [],
+            }
+        evidence[oid]["revisions"].append(rev)
+    return {
+        "name": name, "directory": directory, "licence": licence, "inputs": inputs, "unresolved": sorted(unknown),
+        "allowed": licence_allowed(licence) and not unknown and bool(evidence)
+                   and all(item["confirmed"] for item in evidence.values()),
+        "evidence": list(evidence.values()), "revisions": len(revisions), "dataset_snapshots": snapshots,
+    }
 
 
 def card_evidence(source, cache):
@@ -178,6 +310,8 @@ def smith_shards(cache):
 
 
 def smith_candidates(cache, decisions, columns=()):
+    from pyarrow.parquet import ParquetFile
+
     by_slug = {}
     for repo, decision in zip(SMITH_REPOS, decisions, strict=True):
         slug = repo.name.replace("/", "__")
@@ -191,11 +325,7 @@ def smith_candidates(cache, decisions, columns=()):
 
 
 def handoff_records(cache):
-    notices = defaultdict(list)
-    inventory = cache.get(HANDOFF.url("source_licenses.json")).read_bytes()
-    for notice in json.loads(inventory):
-        instance, _, _ = notice["source_file"].partition("/")
-        notices[instance].append({"file": notice["file"], "sha256": notice["sha256"]})
+    from pyarrow.parquet import ParquetFile
 
     def read_shard(entry):
         file = cache.get(HANDOFF.url(entry["file"]))
@@ -208,14 +338,15 @@ def handoff_records(cache):
         for row in rows:
             instance = row["instance_id"]
             repository = instance.rsplit("-", 1)[0]
-            # The index lists nearby licence documents. It does not grant rights
-            # in a rendered prompt or checkpoint with more than one contributor.
+            upstream, _ = HANDOFF_LICENCES.get(repository, (None, None))
+            structure = {field: row[field] for field in HANDOFF_STRUCTURE[kind]}
             output.append({
                 "table": kind, "id": [row[field] for field in id_fields],
                 "instance_id": instance, "sha256": sha256(canonical_json(row)),
-                "notices": sorted(notices[instance], key=lambda entry: entry["file"]),
-                "payload": "out-gpl" if repository == "pylint-dev__pylint" else "out-unresolved",
-                "original_structure": "out-gpl" if repository == "pylint-dev__pylint" else "in-mit",
+                "upstream_licence": upstream,
+                "payload": "out-mixed-content" if licence_allowed(upstream) else "out-upstream-licence",
+                "structure_licence": "MIT",
+                "structure_sha256": sha256(canonical_json(structure)),
             })
         return output
 
@@ -229,33 +360,40 @@ def handoff_records(cache):
 def licence_audit(cache):
     sources = [
         (SMITH, "In", "MVP rows from approved pinned upstream repositories."),
-        (MILESTONE, "Partly in", "Allowlisted upstream repositories only. Checked range endpoints. Intermediate revisions require the same check before use."),
+        (MILESTONE, "Partly in", "Only directories and images for allowlisted repositories with verified licence files at the dataset revisions."),
         (HANDOFF, "Partly in", "Original MIT structure for local derivation. Raw mixed-source payloads are withheld."),
-        (REBENCH, "In", "Retain CC BY 4.0 attribution and indicate changes. Check underlying copied code separately."),
-        (VIBEMEM, "In", "Retain Apache-2.0 notices. Check underlying copied code separately."),
+        (REBENCH, "Partly in", "CC BY 4.0 on the card. Upstream repository filtering is pending. Retain attribution and indicate changes."),
+        (VIBEMEM, "Partly in", "Apache-2.0 on the card. Upstream repository filtering is pending. Retain applicable notices."),
         (CONTEXT, "Out", "No stated licence at the pinned revision."),
     ]
-    with ThreadPoolExecutor() as executor:
+    dataset = milestone_checkout(cache)
+    with ThreadPoolExecutor(max_workers=8) as executor:
         cards = list(executor.map(lambda entry: card_evidence(entry[0], cache), sources))
         smith = list(executor.map(lambda repo: repo.evidence(cache), SMITH_REPOS))
-        milestone = list(executor.map(lambda repo: repo.evidence(cache), MILESTONE_REPOS))
+        milestone = list(executor.map(
+            lambda pair: milestone_evidence(cache, dataset, *pair), MILESTONE_REPOS.items()
+        ))
     handoff_docs = [
         documented_wording(cache, HANDOFF, "LICENSE", "It is not licensed in its entirety under MIT."),
-        documented_wording(cache, HANDOFF, "THIRD_PARTY_NOTICES.md", "pylint-dev/pylint | GPL 2.0 or later"),
+        documented_wording(cache, HANDOFF, "LICENSE", "Generated text is not guaranteed to be original or free of third-party rights."),
         documented_wording(cache, HANDOFF, "THIRD_PARTY_NOTICES.md",
                             "These documents include notices for bundled components, whether or not that component appears in a particular record."),
     ]
+    for repo, (_, wording) in HANDOFF_LICENCES.items():
+        handoff_docs.append(documented_wording(cache, HANDOFF, "THIRD_PARTY_NOTICES.md",
+                                               f"{repo.replace('__', '/')} | {wording}"))
     rows = handoff_records(cache)
     smith_counts = Counter((decision["name"], decision["allowed"]) for _, decision in smith_candidates(cache, smith))
-    handoff_counts = Counter((row["table"], row["payload"], row["original_structure"]) for row in rows)
+    handoff_counts = Counter((row["table"], row["payload"], row["upstream_licence"] or "unresolved") for row in rows)
     return {
         "sources": [{"name": source.name, "verdict": verdict, "scope": scope, "card": card}
                     for (source, verdict, scope), card in zip(sources, cards, strict=True)],
         "smith": [{"candidate_tasks": smith_counts[(repo["name"], repo["allowed"])], **repo} for repo in smith],
         "milestone": milestone,
         "handoff_docs": handoff_docs,
-        "handoff_counts": [{"table": table, "payload": payload, "structure": structure, "count": count}
-                           for (table, payload, structure), count in sorted(handoff_counts.items())],
+        "handoff_counts": [{"table": table, "payload": payload, "upstream_licence": licence, "count": count}
+                           for (table, payload, licence), count in sorted(handoff_counts.items())],
+        "handoff_structure_columns": HANDOFF_STRUCTURE,
         "handoff_inventory_hash": sha256(cache.get(HANDOFF.url("source_licenses.json")).read_bytes()),
         "handoff_record_hash": sha256(canonical_json(rows)),
     }, rows
@@ -283,20 +421,35 @@ def markdown(report):
             verdict = "In" if repo["allowed"] else "Out"
             count = f' · {repo["candidate_tasks"]:,} candidate tasks' if key == "smith" else ""
             lines.append(f'- **{repo["name"]}** · {verdict} · {repo["licence"]}{count}.')
+            if key == "milestone":
+                lines.append(f'  - {repo["revisions"]} upstream revisions from dataset directory `{repo["directory"]}`.')
+                for name in ("/metadata.json", "/milestones.csv", "/dockerfiles/base/Dockerfile"):
+                    file = repo["directory"] + name
+                    lines.append(f'    - [{file}@{MILESTONE.revision}]({MILESTONE.url(file)})')
+                if repo["unresolved"]:
+                    lines.append(f'    - Unresolved commits or licence files for {len(repo["unresolved"])} pins.')
             for item in repo["evidence"]:
                 lines.append(f'  - “{item["wording"]}” {citation(item)}')
-    lines.extend(["", "## Handoff Debt record decisions", ""])
+                if item.get("fallback_revision"):
+                    lines.append(f'    - Licence blob `{item["git_blob"]}`. Verified fallback commit `{item["fallback_revision"]}` for the licence file.')
+    lines.extend(["", "SWE-Milestone exclusions cover the entire directory and its Docker images.",
+                  "The images contain upstream checkouts. Dataset-generated milestone snapshots are separately",
+                  "recorded and require their own evidence before any image is reused. Full per-revision",
+                  "licence blob evidence is in `provenance.json`.",
+                  "", "## Handoff Debt record decisions", ""])
     for item in report["handoff_docs"]:
         lines.append(f'- “{item["wording"]}” {citation(item)}')
     lines.extend([
         "", f'[`source_licenses.json`]({HANDOFF.url("source_licenses.json")}) SHA-256 `{report["handoff_inventory_hash"]}`.',
-        "The script joins its workspace notice paths on the recorded instance ID and hashes each full record",
-        "locally. Notice links identify possible upstream terms. They grant no clearance for copied content.",
-        "The record decisions carry IDs, hashes and licence metadata only.", "",
-        "| Table | Payload | Original structure | Records |", "|---|---|---|---:|",
+        "The publisher describes this index as a workspace inventory. The build uses the notices table",
+        "for upstream allowlist decisions. For allowlisted repositories, the release still cannot guarantee",
+        "that rendered prompts, generated material and copied snippets are separately cleared. Those payloads",
+        "remain excluded. Original MIT structure is selected by explicit column allowlists and hashed",
+        "for all rows. The record decisions carry IDs, hashes and licence metadata only.", "",
+        "| Table | Payload | Upstream licence | Records |", "|---|---|---|---:|",
     ])
     for row in report["handoff_counts"]:
-        lines.append(f'| {row["table"]} | {row["payload"]} | {row["structure"]} | {row["count"]:,} |')
+        lines.append(f'| {row["table"]} | {row["payload"]} | {row["upstream_licence"]} | {row["count"]:,} |')
     lines.extend(["", f'Record-decision SHA-256 `{report["handoff_record_hash"]}`.', ""])
     return "\n".join(lines)
 
