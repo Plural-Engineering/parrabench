@@ -19,6 +19,15 @@ from fleet_dataset import canonical_json as canonical
 
 SCENARIOS = {"steady": (.8, 3), "startup": (.8, 2), "hotspot": (1.4, 20)}
 VISIBILITY_POLL_NS = 10_000_000
+FINDING_CAS_ATTEMPTS = 64
+FINDING_RETRY_NS = 10_000_000
+
+
+def finding_retry_exhausted(event):
+    attempts = event.get("publication_attempts", ())
+    return len(attempts) == FINDING_CAS_ATTEMPTS and all(
+        attempt.get("put", {}).get("status") == "conflict" for attempt in attempts
+    )
 
 
 def digest(value):
@@ -64,7 +73,7 @@ def verdict(rule, event, prior):
     return "ok"
 
 
-def verify_events(events, oracle, *, measure_visibility=False):
+def verify_events(events, oracle, *, measure_visibility=False, score_retry_exhaustion=False):
     findings = {}
     for event in events:
         rule = oracle[event["task"]][event["step"]]
@@ -84,7 +93,9 @@ def verify_events(events, oracle, *, measure_visibility=False):
         if "ack" in rule:
             prefix[rule["ack"]] = prior[event["task"], rule["ack"]]
         polling = measure_visibility and rule.get("visibility")
-        if polling:
+        if score_retry_exhaustion and rule.get("publishes_finding") and finding_retry_exhausted(event):
+            event["verdict"] = "sustained"
+        elif polling:
             ack = prefix[rule["ack"]]["completed_ns"]
             event["checked_gate"] = "fresh"
             event["verdict"] = "fresh"
@@ -292,7 +303,8 @@ async def _replay(executor, adapter, plan, *, fleet, seed, scenario, warmup, dur
         attempts = []
         retry_at = when
         # Bound contention retries so an unavailable key cannot stall the fleet.
-        for _ in range(64):
+        rng = random.Random(f"{seed}:{task}:{step['id']}")
+        for _ in range(FINDING_CAS_ATTEMPTS):
             read = await measure(actor, task, lookup, arrival, retry_at, record=False)
             attempt = {"read": read}
             attempts.append(attempt)
@@ -310,7 +322,7 @@ async def _replay(executor, adapter, plan, *, fleet, seed, scenario, warmup, dur
             attempt["put"] = write
             if write["status"] != "conflict":
                 break
-            retry_at = write["completed_ns"] + VISIBILITY_POLL_NS
+            retry_at = write["completed_ns"] + rng.randint(FINDING_RETRY_NS // 2, FINDING_RETRY_NS * 3 // 2)
 
         first = attempts[0]["read"]
         last = attempts[-1].get("put", attempts[-1]["read"])
@@ -376,6 +388,10 @@ async def _replay(executor, adapter, plan, *, fleet, seed, scenario, warmup, dur
             if "peer_rank" in step:
                 actor = peers[(position + step["peer_rank"]) % len(peers)]
             rule = step["expect"]
+            if rule.get("shared_finding") and finding_retry_exhausted(observed[rule["ack"]]):
+                # A rejected publish has no acknowledgement to measure.
+                observed[step["id"]] = observed[rule["ack"]]
+                return previous_ns
             if rule.get("publishes_finding"):
                 event = await publish_finding(actor, task, step, arrival, when)
             else:
@@ -528,7 +544,7 @@ async def _replay(executor, adapter, plan, *, fleet, seed, scenario, warmup, dur
                           "admitted_ns": admissions.get(str(index)), "completed_ns": end + 1})
 
     manifest = {
-        "schema": 4, "scenario": scenario, "start_ns": start, "end_ns": end,
+        "schema": 5, "scenario": scenario, "start_ns": start, "end_ns": end,
         "started_at_utc": started_at,
         "arrival_schedule_lag_ns": arrival_jitter,
         "warmup_seconds": warmup, "seed": seed, "fleet": fleet, "plan_sha256": digest(plan),
@@ -553,7 +569,8 @@ async def _replay(executor, adapter, plan, *, fleet, seed, scenario, warmup, dur
 def recompute(bundle):
     manifest = bundle["manifest"]
     events = list(verify_events(bundle["events"], bundle["oracle"],
-                               measure_visibility=manifest.get("schema", 0) >= 3))
+                               measure_visibility=manifest.get("schema", 0) >= 3,
+                               score_retry_exhaustion=manifest.get("schema", 0) >= 5))
     by_task = {}
     for event in events:
         by_task.setdefault(event["task"], {})[event["step"]] = event["verdict"]
@@ -561,8 +578,10 @@ def recompute(bundle):
     for task in bundle["tasks"]:
         expected = bundle["oracle"].get(task["id"], {})
         observed = by_task.get(task["id"], {})
-        validated = bool(expected) and expected.keys() == observed.keys() and "correct" not in observed.values()
-        tasks.append({**task, "validated": validated})
+        exhausted = "sustained" in observed.values()
+        validated = (bool(expected) and expected.keys() == observed.keys()
+                     and "correct" not in observed.values() and not exhausted)
+        tasks.append({**task, "validated": validated, "publication_retry_exhausted": exhausted})
     return score(manifest, events, tasks)
 
 

@@ -205,6 +205,46 @@ class FleetTest(unittest.TestCase):
                 self.assertEqual(visibility, {"count": 0, "p99_ns": None, "unobserved": 6})
                 self.assertFalse(result["gates"]["fresh"])
 
+    def test_finding_retry_exhaustion_fails_sustained_without_failing_correctness(self):
+        plan = fixture(bound_seconds=0)
+        plan["steps"] += [
+            {"id": "finding", "operation": "mem_put",
+             "args": {"key": "hot", "scope": "org", "value": "finding"},
+             "expect": {"publishes_finding": True}},
+            {"id": "consume", "operation": "mem_get", "actor": "peer", "after": "finding",
+             "args": {"key": "hot"},
+             "expect": {"shared_finding": True, "ack": "finding", "bound_ns": NS, "visibility": True}},
+        ]
+
+        class ContendedFinding(NullAdapter):
+            def execute(self, agent, operation):
+                if operation.name == "mem_put" and operation.args["key"] == "hot":
+                    return Reply("conflict")
+                return super().execute(agent, operation)
+
+        adapter = ContendedFinding()
+        adapter.org_setup([], plan["memory_seed"], plan)
+        try:
+            with patch("fleet_runner.FINDING_CAS_ATTEMPTS", 3):
+                evidence = asyncio.run(replay(adapter, plan, fleet=1, seed=7, scenario="steady",
+                                              warmup=0, duration=.3, rate=.000001))
+                result = recompute(evidence)
+        finally:
+            adapter.close()
+        publish = next(event for event in evidence["events"] if event["step"] == "finding")
+        first, second, third = publish["publication_attempts"]
+        delays = [following["read"]["scheduled_ns"] - previous["put"]["completed_ns"]
+                  for previous, following in ((first, second), (second, third))]
+        self.assertTrue(all(5_000_000 <= delay <= 15_000_000 for delay in delays))
+        self.assertNotEqual(*delays)
+        self.assertFalse(any(event["step"] == "consume" for event in evidence["events"]))
+        self.assertEqual(result["publication_retry_exhaustions"], 1)
+        self.assertEqual(result["first_failing_gate"], "sustained")
+        self.assertTrue(result["gates"]["correct"])
+        self.assertTrue(result["gates"]["fresh"])
+        self.assertIsNone(result["replay_fidelity"])
+        self.assertEqual(result["validated_tasks"], 0)
+
     def test_scope_checks_reject_an_adapter_that_opens_only_the_primary_team(self):
         class SelectiveScopes(NullAdapter):
             def _access(self, agent, scope, owner):

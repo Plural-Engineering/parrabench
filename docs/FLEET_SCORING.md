@@ -34,5 +34,9 @@ its p99.
 Finding publishers read the current version and use the platform's
 compare-and-set operation. The same publisher retries conflicts with a new
 version read. The measured publication includes those attempts, which the
-evidence records in order. Run results record how many employees and active
+evidence records in order. Retries wait a seeded, independently sampled
+5–15 ms between attempts. A publication that receives 64 consecutive
+conflicts counts against sustained load. Its dependent reads have no
+acknowledgement to measure, and its task contributes no validated throughput
+or replay-fidelity sample. Run results record how many employees and active
 teams were used, and the effective maximum agents per employee.

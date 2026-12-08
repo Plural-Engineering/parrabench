@@ -66,6 +66,8 @@ def score(manifest, events, tasks):
     active = [task for task in tasks if start <= task["scheduled_ns"] < end]
     completed = [task for task in active if task["completed_ns"] <= end]
     validated = sum(task["validated"] for task in completed)
+    exhausted = len(failures["sustained"])
+    assessable = sum(not task.get("publication_retry_exhausted") for task in completed)
     backlog = []
     arrivals = sorted(task["scheduled_ns"] for task in tasks if task["scheduled_ns"] < end)
     finishes = sorted(task["completed_ns"] for task in tasks if task["completed_ns"] <= end)
@@ -89,7 +91,7 @@ def score(manifest, events, tasks):
     missing_reads = [name for name in READ_GATES if name not in metrics]
     slow_reads = [name for name, limit in READ_GATES.items()
                   if name in metrics and metrics[name]["p99_ns"] > limit]
-    fidelity = validated / len(completed) if completed else 0.0
+    fidelity = validated / assessable if assessable else (None if exhausted else 0.0)
     completion_rate = len(completed) / len(active) if active else 0.0
     arrival_lag_p99 = percentile(manifest.get("arrival_schedule_lag_ns", []), .99)
     executor_lag_p99 = percentile(executor_lag, .99)
@@ -102,13 +104,13 @@ def score(manifest, events, tasks):
     ) if value is None or value >= limit]
     flags = {
         "private edits": bool(checks["private edits"]) and not failures["private edits"],
-        "correct": not failures["correct"] and fidelity >= .99,
+        "correct": not failures["correct"] and (fidelity is None or fidelity >= .99),
         "fresh": bool(checks["fresh"]) and not failures["fresh"],
         "fast shared reads": not (missing_reads or slow_reads),
-        "sustained": completion_rate >= .99 and growth <= .01 * len(active) / duration
+        "sustained": not exhausted and completion_rate >= .99 and growth <= .01 * len(active) / duration
                      and p99_queue is not None and p99_queue <= 5 * NS,
     }
-    if manifest.get("calibration_tasks"):
+    if manifest.get("calibration_tasks") and not exhausted:
         # A serial calibration measures service time and makes no load claim.
         flags["sustained"] = None
     failing_gates = [gate for gate in GATES if flags[gate] is False]
@@ -140,4 +142,5 @@ def score(manifest, events, tasks):
         **({"probe_sandboxes": manifest["probe_sandboxes"]} if manifest.get("schema", 0) >= 3 else {}),
         **({field: manifest[field] for field in ("employees", "agents_per_employee", "active_teams")}
            if manifest.get("schema", 0) >= 4 else {}),
+        **({"publication_retry_exhaustions": exhausted} if manifest.get("schema", 0) >= 5 else {}),
     }
