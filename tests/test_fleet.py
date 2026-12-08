@@ -4,6 +4,7 @@ import unittest
 from fleet_controls import NullAdapter
 from fleet_runner import instantiate, recompute, replay, schedule
 from fleet_score import NS, score
+from fleet_sweep import bracket
 from fleet_verify import fixture
 
 
@@ -42,6 +43,17 @@ class FleetTest(unittest.TestCase):
         self.assertFalse(bad["gates"]["correct"])
         self.assertFalse(bad["gates"]["fast shared reads"])
         self.assertEqual(bad["operations"]["read"]["p99_ns"], 61_000_000)
+
+    def test_sweep_brackets_failure_and_distinguishes_a_ceiling(self):
+        tried = []
+
+        def trial(size):
+            tried.append(size)
+            return size < 7
+
+        self.assertEqual(bracket(trial, 30), {"largest_passing": 6, "smallest_failing": 7})
+        self.assertEqual(tried, [1, 2, 4, 8, 6, 7])
+        self.assertEqual(bracket(lambda _: True, 3), {"largest_passing": 3, "smallest_failing": None})
 
     def test_empty_windows_cannot_pass(self):
         result = score({"start_ns": 0, "end_ns": NS}, [], [])

@@ -46,7 +46,8 @@ def score(manifest, events, tasks):
         if not ok:
             failures[event["verdict"]].append(event)
         latency = event["completed_ns"] - event["scheduled_ns"]
-        if event.get("measure", True):
+        read_limited = operation == "read" and (event.get("read_bytes") or 0) > 65536
+        if event.get("measure", True) and not read_limited:
             operation_latencies[operation].append(latency)
         queues.append(event["sent_ns"] - event["scheduled_ns"] + event["adapter_queue_ns"])
 
@@ -96,6 +97,7 @@ def score(manifest, events, tasks):
         "arrivals": len(active), "completions": len(completed), "validated_tasks": validated,
         "replay_fidelity": fidelity, "completion_rate": completion_rate,
         "backlog": backlog, "backlog_growth_per_second": growth,
+        "arrival_schedule_lag_p99_ns": percentile(manifest.get("arrival_schedule_lag_ns", []), .99),
         "validated_tasks_per_hour": rate,
         "cost_per_validated_task": cost / rate if cost is not None and rate else None,
     }

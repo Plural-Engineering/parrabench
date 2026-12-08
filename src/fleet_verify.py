@@ -30,6 +30,8 @@ def fixture():
     scope = {"key": "team-note", "scope": "team", "owner": "red", "value": "private"}
     return {
         "views": {"fixture/repo": "head"}, "fixture_tree": {"README": "shared base\n"},
+        "startup_probe": {"args": {"repo": "fixture/repo", "path": "README"},
+                          "expect": {"value": bytes_value}},
         "memory_seed": [
             {"key": "shared", "scope": "org", "value": "stable"},
             scope,

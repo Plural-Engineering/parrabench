@@ -263,6 +263,20 @@ class ConventionalAdapter:
             )
             return Reply(value={"version": version + 1, "value": args["value"]})
 
+    def configuration(self):
+        hardware = json.loads(self._docker("info", "--format",
+            '{"cpus":{{.NCPU}},"memory_bytes":{{.MemTotal}},"architecture":{{json .Architecture}},'
+            '"storage_driver":{{json .Driver}},"engine_version":{{json .ServerVersion}}}'))
+        return {
+            "adapter": "conventional",
+            "hardware": hardware,
+            "tool_image_id": self._docker("image", "inspect", "--format", "{{.Id}}", self.tool_image),
+            "postgres_image_id": self._docker("image", "inspect", "--format", "{{.Id}}", self.postgres_image),
+            "source_sha256": {file: hashlib.sha256(Path(__file__).with_name(file).read_bytes()).hexdigest()
+                              for file in ("fleet_adapter.py", "fleet_conventional.py", "fleet_worker.py",
+                                           "fleet_runner.py", "fleet_score.py")},
+        }
+
     def stats(self):
         names = [sandbox.name for sandbox in self.sandboxes.copy().values()]
         if self.database:

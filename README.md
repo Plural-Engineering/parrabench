@@ -119,3 +119,30 @@ witnesses against Docker and PostgreSQL. The controls run witnesses in three
 synthetic sandboxes and check their intended failure independently. The
 Docker adapter shares immutable image layers across matching snapshots.
 Each sandbox has its own writable layer and a persistent tool process.
+
+### Validate a source-backed workload
+
+Build an image with Git, Python, pytest, and the pinned dependencies for the
+repositories under test. Pass the same image to the validator and the fleet
+runner. The validator uses the pinned repositories listed in the provenance
+report. For each candidate it applies the bug patch, checks the exact labelled
+test outcomes, reverses the patch, and checks that the labelled tests pass.
+It emits a local plan for validated tasks along with the validation ledger.
+
+```sh
+uv run --no-project --with pyarrow==26.0.1 --with 'psycopg[binary,pool]' \
+  python src/fleet_workload.py \
+  --cache /path/to/local-cache --output /path/to/local-workload \
+  --tool-image your-pinned-tool-image --postgres-image postgres:17-alpine
+```
+
+For a smaller development workload, add `--repo pallets/click` or
+`--limit-per-repo 3`. Replay plans can contain upstream snippets and test
+labels. Keep local plans and bundle caches with their applicable notices.
+
+`src/fleet_sweep.py` tests steady and startup at each size, doubles until the
+first failure, and bisects to adjacent sizes. By default it requires three
+passing repetitions at a size and uses 20-minute measurement windows. Supply
+the unloaded F=1 task-cycle time with `--unloaded-cycle-seconds`. A sweep that
+reaches its configured ceiling reports a lower bound. The evidence bundles
+contain the raw measurements needed to recompute each result.

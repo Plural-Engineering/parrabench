@@ -58,8 +58,9 @@ def tool(name, args):
         git(repo, "apply", *options, "-", input=args["patch"].encode())
         return None
     if name == "exec":
+        stdin = args.get("stdin")
         completed = subprocess.run(args["argv"], cwd=repo, timeout=args.get("timeout", 120),
-                                   capture_output=True)
+                                   input=stdin.encode() if stdin is not None else None, capture_output=True)
         return {"exit": completed.returncode, "stdout": completed.stdout.decode(errors="replace"),
                 "stderr": completed.stderr.decode(errors="replace")}
     raise ValueError(f"Unknown tool operation: {name}")
