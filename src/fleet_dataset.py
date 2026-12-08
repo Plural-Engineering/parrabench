@@ -207,7 +207,9 @@ def milestone_inputs(dataset, directory):
             for node in [meta, *meta.get("milestones", [])]:
                 candidates.append(node.get("base_commit", ""))
                 for boundary in ("start", "end"):
-                    candidates.append(node.get(f"commit_sha_{boundary}_original", ""))
+                    original = node.get(f"commit_sha_{boundary}_original")
+                    if original:
+                        snapshots.add(original)
                     pin = node.get(f"commit_sha_{boundary}")
                     if pin and node.get(f"tag_name_{boundary}", "").startswith("milestone-"):
                         snapshots.add(pin)
