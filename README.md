@@ -75,3 +75,18 @@ Record only workloads you trust. The worker runs as root and can read `BENCHMARK
 ## Claude configuration
 
 The runner records which workload version it used. Version 2 disables background tasks and caps Bash at 120 seconds through Claude Code settings. A managed hook can shorten a Bash call further as the worker approaches its 420-second deadline. The hook also runs during replay, so a slower host can hit a different timeout and fail the strict match. Treat that as a timing limit for this workload.
+
+## Fleet dataset provenance
+
+The [fleet source audit](docs/FLEET_PROVENANCE.md) records licence decisions for
+pinned inputs. Regenerate it with Python, Git, curl, and uv.
+
+```sh
+uv run --no-project --with pyarrow==26.0.1 python -B src/fleet_dataset.py \
+  --cache /path/to/local-cache --output /path/to/local-audit
+```
+
+The cache holds upstream source material for local builds. The output includes
+a human-readable report, JSON evidence, and Handoff Debt record decisions with
+identifiers and hashes. The audit hash identifies the licence report. The
+validated workload will have its own hash.
