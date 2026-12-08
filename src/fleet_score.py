@@ -138,4 +138,6 @@ def score(manifest, events, tasks):
         "validated_tasks_per_hour": rate,
         "cost_per_validated_task": cost / rate if cost is not None and rate else None,
         **({"probe_sandboxes": manifest["probe_sandboxes"]} if manifest.get("schema", 0) >= 3 else {}),
+        **({field: manifest[field] for field in ("employees", "agents_per_employee", "active_teams")}
+           if manifest.get("schema", 0) >= 4 else {}),
     }

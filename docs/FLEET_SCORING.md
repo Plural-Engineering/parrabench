@@ -30,3 +30,9 @@ freshness gate and contributes to the unobserved count. The operation latency
 distribution measures the first consumer read. The visibility distribution
 includes the time spent polling, and reports the unobserved count alongside
 its p99.
+
+Finding publishers read the current version and use the platform's
+compare-and-set operation. The same publisher retries conflicts with a new
+version read. The measured publication includes those attempts, which the
+evidence records in order. Run results record how many employees and active
+teams were used, and the effective maximum agents per employee.

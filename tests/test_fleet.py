@@ -146,6 +146,8 @@ class FleetTest(unittest.TestCase):
         plan = fixture(checks=False)
         plan["shared_reads"] = [{"finding_key": "findings/shared", "steps": []}]
         plan["steps"] += [
+            {"id": "prepare", "operation": "write",
+             "args": {"repo": "fixture/repo", "path": "publisher", "data": "ready"}},
             {"id": "publish", "operation": "mem_put",
              "args": {"key": "${finding_key}", "scope": "org", "value": "finding ${task}"},
              "expect": {"publishes_finding": True}},
@@ -155,17 +157,29 @@ class FleetTest(unittest.TestCase):
         ]
 
         class DelayedFindings(NullAdapter):
+            def __init__(self, delay):
+                super().__init__()
+                self.delay = delay
+                self.writers = set()
+                self.first_reads = Barrier(2)
+
             def execute(self, agent, operation):
+                if operation.name == "write":
+                    self.writers.add(agent)
                 if operation.args.get("key") == "findings/shared":
                     if operation.name == "mem_put":
                         self.visible_at = time.monotonic() + self.delay
-                    elif time.monotonic() < self.visible_at:
+                    elif agent not in self.writers and time.monotonic() < self.visible_at:
                         return Reply("missing")
+                    elif agent in self.writers:
+                        response = super().execute(agent, operation)
+                        if response.status == "missing":
+                            self.first_reads.wait(timeout=1)
+                        return response
                 return super().execute(agent, operation)
 
         for delay in (.025, 1):
-            adapter = DelayedFindings()
-            adapter.delay = delay
+            adapter = DelayedFindings(delay)
             adapter.org_setup([], plan["memory_seed"], plan)
             try:
                 with patch("fleet_runner.schedule", return_value=[0, 0]):
@@ -175,6 +189,8 @@ class FleetTest(unittest.TestCase):
                 adapter.close()
             publication = [event for event in evidence["events"] if event["step"] == "publish"]
             self.assertEqual([event["version"] for event in publication], [1, 2])
+            self.assertEqual([attempt["put"]["status"] for attempt in publication[1]["publication_attempts"]],
+                             ["conflict", "ok"])
             reads = [event for event in evidence["events"] if "visibility_polls" in event]
             self.assertEqual(len(reads), 6)
             self.assertTrue(all(event["visibility_polls"] for event in reads))
@@ -221,6 +237,8 @@ class FleetTest(unittest.TestCase):
                 result = recompute(evidence)
                 self.assertFalse(result["gates"]["private edits"])
                 self.assertEqual(result["failure_operations"]["private edits"], ["mem_get"])
+                self.assertEqual(result["active_teams"], min(fleet, 2))
+                self.assertEqual(result["agents_per_employee"], 10 if fleet == 1 else min(10, fleet - 1))
 
     def test_calibration_measures_every_template_once_after_warmup(self):
         plan = fixture(checks=False)

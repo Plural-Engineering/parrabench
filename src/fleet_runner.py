@@ -69,7 +69,10 @@ def verify_events(events, oracle, *, measure_visibility=False):
     for event in events:
         rule = oracle[event["task"]][event["step"]]
         if rule.get("publishes_finding"):
-            findings[event["target"], rule["version"]] = (rule["sha256"], event["sent_ns"])
+            attempts = event.get("publication_attempts")
+            if attempts is None or event["status"] == "ok":
+                sent = attempts[-1]["put"]["sent_ns"] if attempts else event["sent_ns"]
+                findings[event["target"], rule["version"], rule["sha256"]] = sent
     prior = {}
     for raw in events:
         event = dict(raw)
@@ -121,8 +124,8 @@ def finding_read(rule, event, findings):
     if event["reply_hash"] == rule["sha256"] and event["version"] == rule["min_version"]:
         return "ok"
     if rule.get("shared_finding"):
-        published = findings.get((event["target"], event["version"]))
-        if published and published[0] == event["reply_hash"] and published[1] <= event["completed_ns"]:
+        published = findings.get((event["target"], event["version"], event["reply_hash"]))
+        if published is not None and published <= event["completed_ns"]:
             return "ok" if event["version"] >= rule["min_version"] else "pending"
     if event["version"] is not None and event["version"] < rule["min_version"]:
         if event["reply_hash"] in rule.get("permitted_old_hashes", []):
@@ -238,8 +241,6 @@ async def _replay(executor, adapter, plan, *, fleet, seed, scenario, warmup, dur
     for agent in [*agents, *probes]:
         locks[agent.agent] = asyncio.Lock()
     positions = {agent.agent: index for index, agent in enumerate(agents)}
-    finding_versions = {}
-    finding_writes = {}
     findings = {}
 
     def dispatch(identity, step):
@@ -282,6 +283,45 @@ async def _replay(executor, adapter, plan, *, fleet, seed, scenario, warmup, dur
                 event["test_outcomes_hash"] = digest(outcomes)
         if record:
             events.append(event)
+        return event
+
+    async def publish_finding(actor, task, step, arrival, when):
+        args, rule = step["args"], step["expect"]
+        key = args["key"]
+        lookup = {**step, "operation": "mem_get", "args": {"key": key}}
+        attempts = []
+        retry_at = when
+        # Bound contention retries so an unavailable key cannot stall the fleet.
+        for _ in range(64):
+            read = await measure(actor, task, lookup, arrival, retry_at, record=False)
+            attempt = {"read": read}
+            attempts.append(attempt)
+            if read["status"] == "missing":
+                version = 1
+            elif read["status"] == "ok" and type(read["version"]) is int and read["version"] >= 1:
+                version = read["version"] + 1
+            else:
+                break
+            published_hash = digest({"version": version, "value": args["value"]})
+            rule.update(version=version, sha256=published_hash)
+            findings[key, version, published_hash] = clock()
+            put = {**step, "args": {**args, "expect_version": version - 1}}
+            write = await measure(actor, task, put, arrival, read["completed_ns"], record=False)
+            attempt["put"] = write
+            if write["status"] != "conflict":
+                break
+            retry_at = write["completed_ns"] + VISIBILITY_POLL_NS
+
+        first = attempts[0]["read"]
+        last = attempts[-1].get("put", attempts[-1]["read"])
+        event = {**last, "operation": "mem_put", "scheduled_ns": when, "sent_ns": first["sent_ns"],
+                 "status": last["status"] if "put" in attempts[-1] else "error",
+                 "executor_lag_ns": max(operation["executor_lag_ns"] for row in attempts
+                                        for operation in row.values()),
+                 "adapter_queue_ns": sum(operation["adapter_queue_ns"] for row in attempts
+                                         for operation in row.values()),
+                 "publication_attempts": attempts}
+        events.append(event)
         return event
 
     async def run_task(index, arrival, template, identity=None, *, finding_key=""):
@@ -337,21 +377,11 @@ async def _replay(executor, adapter, plan, *, fleet, seed, scenario, warmup, dur
                 actor = peers[(position + step["peer_rank"]) % len(peers)]
             rule = step["expect"]
             if rule.get("publishes_finding"):
-                args = step["args"]
-                key = args["key"]
-                async with finding_writes.setdefault(key, asyncio.Lock()):
-                    args["expect_version"] = finding_versions.get(key, 0)
-                    version = args["expect_version"] + 1
-                    published_hash = digest({"version": version, "value": args["value"]})
-                    rule.update(version=version, sha256=published_hash)
-                    findings[key, version] = published_hash, clock()
-                    event = await measure(actor, task, step, arrival, when)
-                    if event["status"] == "ok":
-                        finding_versions[key] = version
+                event = await publish_finding(actor, task, step, arrival, when)
             else:
                 if rule.get("shared_finding"):
                     publication = rules[rule["ack"]]
-                    rule.update(sha256=publication["sha256"], min_version=publication["version"])
+                    rule.update(sha256=publication.get("sha256"), min_version=publication.get("version", 1))
                 event = await measure(actor, task, step, arrival, when)
                 if rule.get("visibility"):
                     polls = event["visibility_polls"] = []
@@ -498,7 +528,7 @@ async def _replay(executor, adapter, plan, *, fleet, seed, scenario, warmup, dur
                           "admitted_ns": admissions.get(str(index)), "completed_ns": end + 1})
 
     manifest = {
-        "schema": 3, "scenario": scenario, "start_ns": start, "end_ns": end,
+        "schema": 4, "scenario": scenario, "start_ns": start, "end_ns": end,
         "started_at_utc": started_at,
         "arrival_schedule_lag_ns": arrival_jitter,
         "warmup_seconds": warmup, "seed": seed, "fleet": fleet, "plan_sha256": digest(plan),
@@ -513,6 +543,9 @@ async def _replay(executor, adapter, plan, *, fleet, seed, scenario, warmup, dur
         "budget_dollars_per_hour": budget,
         "load_generator_cpu_seconds": end_cpu - start_cpu,
         "probe_sandboxes": len(probes),
+        "employees": employees,
+        "agents_per_employee": agents_per_employee,
+        "active_teams": min(employees, team_count),
     }
     return {"manifest": manifest, "events": events, "tasks": tasks, "oracle": oracle, "stats": samples}
 
