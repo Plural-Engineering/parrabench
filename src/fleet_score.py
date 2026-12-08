@@ -1,0 +1,101 @@
+"""Compute fleet gates from a run manifest, operation events and task arrivals."""
+
+from collections import defaultdict
+from math import ceil
+
+
+NS = 1_000_000_000
+READ_GATES = {"read": 50_000_000, "search": NS, "mem_get": 100_000_000}
+GATES = ("private edits", "correct", "fresh", "fast shared reads", "sustained")
+
+
+def percentile(values, p):
+    if not values:
+        return None
+    values = sorted(values)
+    return values[ceil(p * len(values)) - 1]
+
+
+def slope(points):
+    if len(points) < 2:
+        return 0.0
+    mean_x = sum(x for x, _ in points) / len(points)
+    mean_y = sum(y for _, y in points) / len(points)
+    return sum((x - mean_x) * (y - mean_y) for x, y in points) / sum(
+        (x - mean_x) ** 2 for x, _ in points
+    )
+
+
+def score(manifest, events, tasks):
+    start = manifest["start_ns"]
+    end = manifest["end_ns"]
+    duration = (end - start) / NS
+    if duration <= 0:
+        raise ValueError("Measurement window must have positive duration")
+
+    operation_latencies = defaultdict(list)
+    queues = []
+    errors = defaultdict(int)
+    failures = defaultdict(list)
+    for event in events:
+        if event["task_scheduled_ns"] < start or event["scheduled_ns"] >= end:
+            continue
+        operation = event["operation"]
+        ok = event["verdict"] == "ok"
+        errors[operation] += int(not ok)
+        if not ok:
+            failures[event["verdict"]].append(event)
+        latency = event["completed_ns"] - event["scheduled_ns"]
+        if event.get("measure", True):
+            operation_latencies[operation].append(latency)
+        queues.append(event["sent_ns"] - event["scheduled_ns"] + event["adapter_queue_ns"])
+
+    active = [task for task in tasks if start <= task["scheduled_ns"] < end]
+    completed = [task for task in active if task["completed_ns"] <= end]
+    validated = sum(task["validated"] for task in completed)
+    backlog = []
+    arrivals = sorted(task["scheduled_ns"] for task in tasks if task["scheduled_ns"] < end)
+    finishes = sorted(task["completed_ns"] for task in tasks if task["completed_ns"] <= end)
+    arrived = finished = 0
+    for elapsed in range(ceil(duration) + 1):
+        time = min(start + elapsed * NS, end)
+        while arrived < len(arrivals) and arrivals[arrived] <= time:
+            arrived += 1
+        while finished < len(finishes) and finishes[finished] <= time:
+            finished += 1
+        backlog.append([time, arrived - finished])
+    growth = slope([((time - start) / NS, depth) for time, depth in backlog])
+    p99_queue = percentile(queues, .99)
+
+    metrics = {}
+    for name, times in sorted(operation_latencies.items()):
+        metrics[name] = {"count": len(times), "errors": errors[name],
+                         **{f"p{p}_ns": percentile(times, p / 100) for p in (50, 95, 99)}}
+    missing_reads = [name for name in READ_GATES if name not in metrics]
+    slow_reads = [name for name, limit in READ_GATES.items()
+                  if name in metrics and metrics[name]["p99_ns"] > limit]
+    fidelity = validated / len(completed) if completed else 0.0
+    completion_rate = len(completed) / len(active) if active else 0.0
+    flags = {
+        "private edits": not failures["private edits"],
+        "correct": not failures["correct"] and fidelity >= .99,
+        "fresh": not failures["fresh"],
+        "fast shared reads": not (missing_reads or slow_reads),
+        "sustained": completion_rate >= .99 and growth <= .01 * len(active) / duration
+                     and p99_queue is not None and p99_queue <= 5 * NS,
+    }
+    rate = validated * 3600 / duration
+    cost = manifest.get("budget_dollars_per_hour")
+    return {
+        "gates": flags, "passed": all(flags.values()),
+        "first_failing_gate": next((gate for gate in GATES if not flags[gate]), None),
+        "failure_operations": {gate: sorted({event["operation"] for event in items})
+                               for gate, items in failures.items() if items},
+        "slow_reads": slow_reads, "missing_reads": missing_reads,
+        "operations": metrics, "queue_p99_ns": p99_queue,
+        "arrivals": len(active), "completions": len(completed), "validated_tasks": validated,
+        "replay_fidelity": fidelity, "completion_rate": completion_rate,
+        "backlog": backlog, "backlog_growth_per_second": growth,
+        "validated_tasks_per_hour": rate,
+        "cost_per_validated_task": cost / rate if cost is not None and rate else None,
+    }

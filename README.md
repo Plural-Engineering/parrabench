@@ -90,3 +90,32 @@ The cache holds upstream source material for local builds. The output includes
 a human-readable report, JSON evidence, and Handoff Debt record decisions with
 identifiers and hashes. The audit hash identifies the licence report. The
 validated workload will have its own hash.
+
+## Fleet replay development
+
+The fleet runner dispatches a trusted JSON plan without a model endpoint.
+It supports warm steady arrivals and a cold startup burst. A timed result
+records operations, task arrivals and completions, resource samples, and an
+oracle so another process can recompute the gates.
+
+The following commands use a generated fixture. It exercises the runner
+without implying a SWE-smith workload score.
+
+```sh
+docker build -f docker/fleet-tool.Dockerfile -t parrabench:fleet-tool-dev .
+docker pull postgres:17-alpine
+python3 src/fleet_verify.py fixture ./fleet-fixture
+uv run --no-project --with 'psycopg[binary,pool]' python src/fleet_runner.py \
+  ./fleet-fixture/plan.json ./fleet-smoke.json \
+  --tool-image parrabench:fleet-tool-dev --postgres-image postgres:17-alpine \
+  --fleet 1 --seed 7 --scenario steady --warmup 0 --duration 6 --rate 10
+python3 src/fleet_verify.py recompute ./fleet-smoke.json
+python3 src/fleet_verify.py controls
+```
+
+Use `fleet_verify.py diagnose` with the fixture plan, output path and the same
+two images to run the isolation, scope, compare-and-set and freshness
+witnesses against Docker and PostgreSQL. The controls run witnesses in three
+synthetic sandboxes and check their intended failure independently. The
+Docker adapter shares immutable image layers across matching snapshots.
+Each sandbox has its own writable layer and a persistent tool process.

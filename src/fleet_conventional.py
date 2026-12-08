@@ -1,0 +1,288 @@
+"""Docker overlay layers for repository snapshots and PostgreSQL for team memory."""
+
+import base64
+from dataclasses import dataclass
+import hashlib
+import json
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+from threading import RLock
+import time
+from uuid import uuid4
+
+from fleet_adapter import Operation, Reply
+
+
+SCHEMA = """
+CREATE TABLE memory (
+    key text PRIMARY KEY,
+    scope text NOT NULL CHECK (scope IN ('org','team','employee')),
+    owner text NOT NULL,
+    version bigint NOT NULL,
+    value jsonb NOT NULL,
+    tags text[] NOT NULL
+);
+"""
+ALLOWED = "(scope = 'org' OR (scope = 'team' AND owner = %s) OR (scope = 'employee' AND owner = %s))"
+
+
+@dataclass
+class Sandbox:
+    identity: object
+    name: str
+    process: subprocess.Popen
+    revisions: dict
+
+
+class ConventionalAdapter:
+    def __init__(self, tool_image, postgres_image):
+        from psycopg_pool import ConnectionPool
+
+        self.pool_type = ConnectionPool
+        if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._/@:-]*", tool_image):
+            raise ValueError("Invalid Docker tool image reference")
+        self.tool_image = tool_image
+        self.postgres_image = postgres_image
+        self.label = "parrabench-fleet-" + uuid4().hex
+        self.work = tempfile.TemporaryDirectory(prefix="parrabench-fleet-")
+        self.root = Path(self.work.name)
+        self.lock = RLock()
+        self.platform_images = {}
+        self.bare = {}
+        self.revisions = {}
+        self.sandboxes = {}
+        self.checkpoints = {}
+        self.pool = None
+        self.database = None
+        self.network_created = False
+
+    def _docker(self, *args, input=None):
+        return subprocess.run(
+            ["docker", *args], text=True, input=input, check=True,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=300,
+        ).stdout.strip()
+
+    def _git(self, repo, *args):
+        return subprocess.run(
+            ["git", "-C", str(repo), *args], text=True, check=True,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120,
+        ).stdout.strip()
+
+    def org_setup(self, repositories, memory_seed, policy):
+        for index, repo in enumerate(repositories):
+            if not re.fullmatch(r"[\w.-]+/[\w.-]+", repo.key) or any(
+                part in {".", ".."} for part in repo.key.split("/")
+            ):
+                raise ValueError(f"Invalid repository key: {repo.key}")
+            if not re.fullmatch(r"[0-9a-f]{40}", repo.revision):
+                raise ValueError(f"Unpinned repository revision: {repo.revision}")
+            bare = self.root / f"repo-{index}.git"
+            self._git(self.root, "clone", "--bare", "--", str(repo.bundle.resolve()), str(bare))
+            self._git(bare, "cat-file", "-e", f"{repo.revision}^{{commit}}")
+            self.bare[repo.key] = bare
+            self.revisions[repo.key] = repo.revision
+
+        self._docker("network", "create", self.label)
+        self.network_created = True
+        password = uuid4().hex
+        self.database = self.label + "-db"
+        self._docker("run", "-d", "--name", self.database, "--network", self.label,
+                     "--label", self.label, "-p", "127.0.0.1::5432",
+                     "-e", f"POSTGRES_PASSWORD={password}", self.postgres_image)
+        port = self._docker("port", self.database, "5432/tcp").rsplit(":", 1)[1]
+        self.pool = self.pool_type(
+            f"host=127.0.0.1 port={port} user=postgres password={password} dbname=postgres connect_timeout=3",
+            min_size=1, max_size=16, open=False,
+        )
+        self.pool.open(wait=True, timeout=30)
+        with self.pool.connection() as conn:
+            conn.execute(SCHEMA)
+            for entry in memory_seed:
+                conn.execute("INSERT INTO memory VALUES (%s,%s,%s,1,%s::jsonb,%s)",
+                             (entry["key"], entry["scope"], entry.get("owner") or "",
+                              json.dumps(entry["value"]), entry.get("tags", [])))
+        if self.revisions:
+            self._image(self.revisions)
+
+    def _image(self, revisions):
+        key = tuple(sorted(revisions.items()))
+        if key in self.platform_images:
+            return self.platform_images[key]
+        tag = self.label + ":" + hashlib.sha256(repr(key).encode()).hexdigest()[:16]
+        with tempfile.TemporaryDirectory(dir=self.root) as directory:
+            context = Path(directory)
+            (context / "work").mkdir()
+            for repo, revision in key:
+                checkout = context / "work" / repo
+                checkout.parent.mkdir(parents=True, exist_ok=True)
+                self._git(context, "clone", "--no-checkout", "--no-hardlinks", "--", str(self.bare[repo]), str(checkout))
+                self._git(checkout, "checkout", "--detach", revision)
+                self._git(checkout, "remote", "remove", "origin")
+            shutil.copyfile(Path(__file__).with_name("fleet_worker.py"), context / "fleet_worker.py")
+            (context / "Dockerfile").write_text(
+                f"FROM {self.tool_image}\nCOPY work/ /work/\nCOPY fleet_worker.py /fleet_worker.py\n"
+            )
+            self._docker("build", "--quiet", "--tag", tag, "--label", self.label, str(context))
+        self.platform_images[key] = tag
+        return tag
+
+    def _start(self, identity, revisions, image):
+        name = self.label + "-" + uuid4().hex[:12]
+        self._docker("run", "-d", "--name", name, "--label", self.label,
+                     "--network", self.label, "--entrypoint", "sleep", image, "infinity")
+        proc = subprocess.Popen(["docker", "exec", "-i", name, "python3", "-u", "/fleet_worker.py"],
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        self.sandboxes[identity.agent] = Sandbox(identity, name, proc, revisions)
+
+    def sandbox_create(self, identity, views):
+        with self.lock:
+            if identity.agent in self.sandboxes:
+                raise ValueError(f"Sandbox already exists: {identity.agent}")
+            revisions = {repo: self.revisions[repo] if revision == "head" else revision
+                         for repo, revision in views.items()}
+            image = self._image(revisions)
+        self._start(identity, revisions, image)
+        return Reply()
+
+    def sandbox_destroy(self, agent):
+        sandbox = self.sandboxes[agent]
+        self._docker("rm", "-f", "-v", sandbox.name)
+        sandbox.process.communicate(timeout=10)
+        del self.sandboxes[agent]
+        return Reply()
+
+    def _worker(self, sandbox, operation):
+        proc = sandbox.process
+        proc.stdin.write(json.dumps({"name": operation.name, "args": operation.args}) + "\n")
+        proc.stdin.flush()
+        line = proc.stdout.readline()
+        if not line:
+            raise RuntimeError(f"Tool process vanished in {sandbox.name}")
+        result = json.loads(line)
+        return Reply(result["status"], result.get("value"))
+
+    def execute(self, agent, operation):
+        sandbox = self.sandboxes[agent]
+        if operation.name in {"mem_get", "mem_put", "mem_query"}:
+            return self._memory(sandbox.identity, operation)
+        if operation.name in {"repo_publish", "repo_sync"}:
+            return self._revision(sandbox, operation)
+        if operation.name == "checkpoint":
+            tag = self.label + ":checkpoint-" + uuid4().hex
+            self._docker("commit", sandbox.name, tag)
+            old_tag = self.checkpoints.get(agent)
+            self.checkpoints[agent] = (tag, sandbox.revisions.copy())
+            if old_tag:
+                self._docker("image", "rm", old_tag[0])
+            return Reply()
+        if operation.name == "resume":
+            tag, revisions = self.checkpoints[agent]
+            self.sandbox_destroy(agent)
+            self._start(sandbox.identity, revisions.copy(), tag)
+            return Reply()
+        return self._worker(sandbox, operation)
+
+    def _revision(self, sandbox, operation):
+        repo = operation.args["repo"]
+        with self.lock:
+            base = sandbox.revisions[repo]
+            head = self.revisions[repo]
+            if operation.name == "repo_publish":
+                if base != head:
+                    return Reply("conflict")
+                reply = self._worker(sandbox, Operation("repo_export", {"repo": repo, "base": base}))
+                if reply.status != "ok":
+                    return reply
+                revision = reply.value["revision"]
+                with tempfile.NamedTemporaryFile(dir=self.root) as file:
+                    file.write(base64.b64decode(reply.value["bundle"], validate=True))
+                    file.flush()
+                    self._git(self.bare[repo], "fetch", file.name, "HEAD")
+                self._git(self.bare[repo], "update-ref", "refs/heads/fleet-head", revision)
+                self.revisions[repo] = sandbox.revisions[repo] = revision
+                return Reply(value=revision)
+            revision = operation.args.get("revision", "head")
+            revision = head if revision == "head" else revision
+            if revision == base:
+                return Reply(value=base)
+            if not re.fullmatch(r"[0-9a-f]{40}", revision):
+                return Reply("error", "Repository sync requires head or a commit SHA")
+            with tempfile.TemporaryDirectory(dir=self.root) as directory:
+                filename = Path(directory) / "sync.bundle"
+                ref = "refs/fleet/sync"
+                self._git(self.bare[repo], "update-ref", ref, revision)
+                try:
+                    self._git(self.bare[repo], "bundle", "create", str(filename), ref, f"^{base}")
+                finally:
+                    self._git(self.bare[repo], "update-ref", "-d", ref)
+                reply = self._worker(sandbox, Operation(
+                    "repo_import", {"repo": repo, "revision": revision, "ref": ref,
+                                    "bundle": base64.b64encode(filename.read_bytes()).decode()},
+                ))
+            if reply.status == "ok":
+                sandbox.revisions[repo] = revision
+            return reply
+
+    def _memory(self, identity, operation):
+        name, args = operation.name, operation.args
+        scopes = (identity.team, identity.employee)
+        with self.pool.connection() as conn:
+            if name == "mem_query":
+                result = conn.execute(f"SELECT key,version FROM memory WHERE {ALLOWED} AND tags @> %s::text[] ORDER BY key",
+                                      (*scopes, args["tags"]))
+                return Reply(value=[{"key": key, "version": version} for key, version in result])
+            key = args["key"]
+            if name == "mem_get":
+                row = conn.execute(f"SELECT {ALLOWED},version,value FROM memory WHERE key=%s",
+                                   (*scopes, key)).fetchone()
+                if row is None:
+                    return Reply("missing")
+                allowed, version, value = row
+                return Reply(value={"version": version, "value": value}) if allowed else Reply("denied")
+            # The transaction locks key creation as well as updates, so concurrent
+            # writers to a previously missing key obey the same CAS contract.
+            conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (key,))
+            row = conn.execute(f"SELECT {ALLOWED},version,scope FROM memory WHERE key=%s",
+                               (*scopes, key)).fetchone()
+            scope = args["scope"]
+            if scope not in {"org", "team", "employee"}:
+                return Reply("error", "Unknown memory scope")
+            if row and (not row[0] or scope != row[2]):
+                return Reply("denied")
+            version = row[1] if row else 0
+            if version != args["expect_version"]:
+                return Reply("conflict")
+            owner = "" if scope == "org" else getattr(identity, scope)
+            conn.execute(
+                "INSERT INTO memory VALUES (%s,%s,%s,%s,%s::jsonb,%s) "
+                "ON CONFLICT (key) DO UPDATE SET version=excluded.version,value=excluded.value,tags=excluded.tags",
+                (key, scope, owner, version + 1, json.dumps(args["value"]), args.get("tags", [])),
+            )
+            return Reply(value={"version": version + 1, "value": args["value"]})
+
+    def stats(self):
+        names = [sandbox.name for sandbox in self.sandboxes.copy().values()]
+        if self.database:
+            names.append(self.database)
+        if not names:
+            return {"containers": []}
+        samples = self._docker("stats", "--no-stream", "--format", "{{json .}}", *names)
+        return {"containers": [json.loads(row) for row in samples.splitlines()]}
+
+    def close(self):
+        try:
+            if self.pool:
+                self.pool.close()
+            containers = self._docker("ps", "-aq", "--filter", f"label={self.label}").splitlines()
+            if containers:
+                self._docker("rm", "-f", "-v", *containers)
+            if self.network_created:
+                self._docker("network", "rm", self.label)
+            images = [*(tag for tag, _ in self.checkpoints.values()), *self.platform_images.values()]
+            if images:
+                self._docker("image", "rm", *images)
+        finally:
+            self.work.cleanup()
