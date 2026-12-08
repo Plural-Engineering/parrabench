@@ -182,16 +182,21 @@ async def replay(adapter, plan, *, fleet, seed, scenario, warmup, duration, rate
     agents_per_employee = plan.get("agents_per_employee", 10)
     if type(agents_per_employee) is not int or agents_per_employee < 1:
         raise ValueError("Agents per employee must be a positive integer")
+    # Keep a second employee in small multi-agent fleets for cross-team checks.
+    if fleet > 1:
+        agents_per_employee = min(agents_per_employee, fleet - 1)
     employees = len(range(0, fleet, agents_per_employee))
     if fanout < 1:
         raise ValueError("Fanout must be positive")
     # Resident agents, dedicated peer and scope probes, and telemetry.
     with ThreadPoolExecutor(max_workers=max(1, fleet) + employees + max(employees, fanout) + 8, thread_name_prefix="fleet") as executor:
         return await _replay(executor, adapter, plan, fleet=fleet, seed=seed, scenario=scenario,
-                             warmup=warmup, duration=duration, rate=rate, budget=budget, hotspot=hotspot, fanout=fanout, calibration=calibration)
+                             warmup=warmup, duration=duration, rate=rate, budget=budget, hotspot=hotspot,
+                             fanout=fanout, calibration=calibration, agents_per_employee=agents_per_employee)
 
 
-async def _replay(executor, adapter, plan, *, fleet, seed, scenario, warmup, duration, rate, budget, hotspot, fanout, calibration):
+async def _replay(executor, adapter, plan, *, fleet, seed, scenario, warmup, duration, rate, budget,
+                  hotspot, fanout, calibration, agents_per_employee):
     if fleet < 1 or warmup < 0 or duration <= 0 or hotspot < 0 or (scenario == "startup" and duration <= 10):
         raise ValueError("Require a positive fleet/duration, non-negative warmup, and over 10 s for startup")
     if calibration and (fleet != 1 or scenario == "startup" or warmup):
@@ -212,19 +217,22 @@ async def _replay(executor, adapter, plan, *, fleet, seed, scenario, warmup, dur
 
     start_cpu = end_cpu = None
     locks = {}
-    agents_per_employee = plan.get("agents_per_employee", 10)
     employees = len(range(0, fleet, agents_per_employee))
     peer_count = max(employees, fanout)
+    team_count = max(2, (employees + 3) // 4)
     identity_rng = random.Random(seed ^ 0x9186)
     ids = [f"agent-{identity_rng.getrandbits(128):032x}"
            for _ in range(fleet + employees + peer_count)]
-    agents = [Identity(ids[index], f"employee-{index // agents_per_employee}", "team-0")
+    agents = [Identity(ids[index], f"employee-{index // agents_per_employee}",
+                       f"team-{index // agents_per_employee % team_count}")
               for index in range(fleet)]
     strangers = {
-        employee: Identity(ids[fleet + index], f"employee-{employees + index}", "team-1")
+        employee: Identity(ids[fleet + index], f"employee-{employees + index}",
+                           f"team-{(index + 1) % team_count}")
         for index, employee in enumerate(dict.fromkeys(agent.employee for agent in agents))
     }
-    peers = [Identity(ids[fleet + employees + index], f"employee-{2 * employees + index}", "team-0")
+    peers = [Identity(ids[fleet + employees + index], f"employee-{2 * employees + index}",
+                      f"team-{index % team_count}")
              for index in range(peer_count)]
     probes = [*peers, *strangers.values()]
     for agent in [*agents, *probes]:
@@ -294,6 +302,18 @@ async def _replay(executor, adapter, plan, *, fleet, seed, scenario, warmup, dur
                               "parallel": step["id"]} for rank in range(fanout))
             else:
                 steps.append(step)
+        if fleet == 1:
+            # The only working identity must itself exercise a cross-team denial.
+            # Reverse the team-scope publication and read without a second slot.
+            team_puts = {step["id"]: step for step in steps
+                         if step["operation"] == "mem_put" and step.get("args", {}).get("scope") == "team"
+                         and step.get("actor", "self") == "self"}
+            for step in steps:
+                if (step.get("actor") == "stranger" and step["operation"] == "mem_get"
+                        and step["expect"].get("gate") == "private edits"
+                        and step.get("after") in team_puts):
+                    team_puts[step["after"]]["actor"] = "stranger"
+                    step.update(actor="self", measure=False)
         position = positions[identity.agent]
         witness = peers[position % len(peers)]
         actors = {"self": identity, "peer": witness, "witness": witness,

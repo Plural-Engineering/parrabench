@@ -189,6 +189,39 @@ class FleetTest(unittest.TestCase):
                 self.assertEqual(visibility, {"count": 0, "p99_ns": None, "unobserved": 6})
                 self.assertFalse(result["gates"]["fresh"])
 
+    def test_scope_checks_reject_an_adapter_that_opens_only_the_primary_team(self):
+        class SelectiveScopes(NullAdapter):
+            def _access(self, agent, scope, owner):
+                return self.identity[agent].team == "team-0" or super()._access(agent, scope, owner)
+
+        for fleet in (1, 2, 16):
+            with self.subTest(fleet=fleet):
+                plan = fixture(bound_seconds=0)
+                adapter = SelectiveScopes()
+                adapter.org_setup([], plan["memory_seed"], plan)
+                try:
+                    with patch("fleet_runner.schedule", return_value=[0] * fleet):
+                        evidence = asyncio.run(replay(adapter, plan, fleet=fleet, seed=0, scenario="steady",
+                                                      warmup=0, duration=.4, rate=1))
+                    events = evidence["events"]
+                    active = {row["task"]: adapter.identity[row["agent"]]
+                              for row in events if row["step"] == "read"}
+                    teams = {identity.team for identity in active.values()}
+                    for row in (row for row in events if row["step"] == "team-check"):
+                        reader = adapter.identity[row["agent"]]
+                        if fleet == 1:
+                            self.assertEqual(reader, active[row["task"]])
+                            self.assertFalse(row["measure"])
+                        else:
+                            self.assertIn(reader.team, teams)
+                            self.assertNotEqual(reader.team, active[row["task"]].team)
+                    self.assertEqual(len(teams), min(fleet, 2))
+                finally:
+                    adapter.close()
+                result = recompute(evidence)
+                self.assertFalse(result["gates"]["private edits"])
+                self.assertEqual(result["failure_operations"]["private edits"], ["mem_get"])
+
     def test_calibration_measures_every_template_once_after_warmup(self):
         plan = fixture(checks=False)
         steps = plan.pop("steps")
