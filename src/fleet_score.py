@@ -34,7 +34,7 @@ def score(manifest, events, tasks):
         raise ValueError("Measurement window must have positive duration")
 
     operation_latencies = defaultdict(list)
-    queues = []
+    op_queues = []
     errors = defaultdict(int)
     failures = defaultdict(list)
     checks = defaultdict(int)
@@ -59,7 +59,7 @@ def score(manifest, events, tasks):
         if event.get("measure", True) and not read_limited:
             operation_latencies[operation].append(latency)
         if event.get("measure", True):
-            queues.append(event["sent_ns"] - event["scheduled_ns"] + event["adapter_queue_ns"])
+            op_queues.append(event["sent_ns"] - event["scheduled_ns"] + event["adapter_queue_ns"])
 
     active = [task for task in tasks if start <= task["scheduled_ns"] < end]
     completed = [task for task in active if task["completed_ns"] <= end]
@@ -76,7 +76,9 @@ def score(manifest, events, tasks):
             finished += 1
         backlog.append([time, arrived - finished])
     growth = slope([((time - start) / NS, depth) for time, depth in backlog])
-    p99_queue = percentile(queues, .99)
+    # A task still waiting at cutoff contributes its observed wait so far.
+    waits = [min(task["admitted_ns"] or end, end) - task["scheduled_ns"] for task in active]
+    p99_queue = percentile(waits, .99)
 
     metrics = {}
     for name, times in sorted(operation_latencies.items()):
@@ -120,6 +122,10 @@ def score(manifest, events, tasks):
                                for gate, items in failures.items() if items},
         "slow_reads": slow_reads, "missing_reads": missing_reads,
         "operations": metrics, "queue_p99_ns": p99_queue,
+        "task_admission_wait_p99_ns": p99_queue,
+        "operation_queue_p99_ns": percentile(op_queues, .99),
+        "tasks_waiting_at_cutoff": sum(task["admitted_ns"] is None or task["admitted_ns"] >= end
+                                       for task in active),
         "arrivals": len(active), "completions": len(completed), "validated_tasks": validated,
         "replay_fidelity": fidelity, "completion_rate": completion_rate,
         "backlog": backlog, "backlog_growth_per_second": growth,

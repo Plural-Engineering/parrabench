@@ -150,6 +150,7 @@ async def _replay(executor, adapter, plan, *, fleet, seed, scenario, warmup, dur
     started_at = datetime.now(timezone.utc).isoformat()
     arrival_jitter = []
     events, samples, tasks = [], [], []
+    admissions = {}
     oracle = {}
     available = asyncio.Queue()
     loop = asyncio.get_running_loop()
@@ -219,8 +220,11 @@ async def _replay(executor, adapter, plan, *, fleet, seed, scenario, warmup, dur
         if identity is None:
             identity = await available.get()
             pooled = True
+            admitted = clock()
         else:
             pooled = False
+            admitted = arrival
+        admissions[task] = admitted
         variables = {"task": task, "agent": identity.agent, "seed": str(seed)}
         steps = []
         for step in instantiate(template, variables):
@@ -237,14 +241,15 @@ async def _replay(executor, adapter, plan, *, fleet, seed, scenario, warmup, dur
         if len(rules) != len(steps):
             raise ValueError("Duplicate step identifier in replay plan")
         observed = {}
-        previous_ns = arrival
+        previous_ns = admitted
 
         async def run_step(step):
             dependency = step.get("after")
-            prerequisite_ns = observed[dependency]["completed_ns"] if dependency else arrival
-            when = max(previous_ns, prerequisite_ns, arrival + round(NS * step.get("offset_s", 0)))
             if dependency:
-                when = max(when, prerequisite_ns + round(NS * step.get("after_seconds", 0)))
+                ready = observed[dependency]["completed_ns"] + round(NS * step.get("after_seconds", 0))
+            else:
+                ready = previous_ns
+            when = max(ready, admitted + round(NS * step.get("offset_s", 0)))
             when += round(NS * step.get("think_ms", 0) / 1000)
             actor = actors[step.get("actor", "self")]
             if "peer_rank" in step:
@@ -265,7 +270,7 @@ async def _replay(executor, adapter, plan, *, fleet, seed, scenario, warmup, dur
                     await run_step(step)
                 previous_ns = max(observed[item["id"]]["completed_ns"] for item in steps[index:following])
                 index = following
-            tasks.append({"id": task, "scheduled_ns": arrival, "completed_ns": clock()})
+            tasks.append({"id": task, "scheduled_ns": arrival, "admitted_ns": admitted, "completed_ns": clock()})
         finally:
             if pooled:
                 available.put_nowait(identity)
@@ -376,10 +381,10 @@ async def _replay(executor, adapter, plan, *, fleet, seed, scenario, warmup, dur
     for index, offset in enumerate(arrivals):
         if str(index) not in known:
             tasks.append({"id": str(index), "scheduled_ns": begin + offset,
-                          "completed_ns": end + 1})
+                          "admitted_ns": admissions.get(str(index)), "completed_ns": end + 1})
 
     manifest = {
-        "schema": 1, "scenario": scenario, "start_ns": start, "end_ns": end,
+        "schema": 2, "scenario": scenario, "start_ns": start, "end_ns": end,
         "started_at_utc": started_at,
         "arrival_schedule_lag_ns": arrival_jitter,
         "warmup_seconds": warmup, "seed": seed, "fleet": fleet, "plan_sha256": digest(plan),

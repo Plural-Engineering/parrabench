@@ -1,0 +1,21 @@
+# Fleet scoring
+
+## §1 Operation latency
+
+Read, search, and memory reads use elapsed time from scheduled operation to
+reply, including internal platform queueing. The first operation is eligible
+when its task is admitted. Subsequent operations are eligible when the previous
+step finishes, or when the explicit dependency for a cross-actor step finishes.
+Recorded think time and explicit timing constraints determine the scheduled
+time from that eligibility point. The read p99 gate is 50 ms.
+
+## §5 Sustained load
+
+Arrivals are open-loop. A task takes a free sandbox when one exists and waits
+when all fleet sandboxes are occupied. Task admission wait runs from the
+scheduled arrival to sandbox assignment. The card reports this p99 separately
+from operation latency. Tasks still waiting at cutoff contribute their observed
+wait through cutoff, and the result records their count.
+
+The sustained gate uses task admission wait p99, backlog slope, and the ratio
+of completions to arrivals. Use the full measurement window for a gate result.

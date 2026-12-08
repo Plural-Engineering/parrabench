@@ -153,3 +153,6 @@ contain the raw measurements needed to recompute each result.
 Use `--hotspot` to change Zipf skew on shared reads and `--fanout` to change
 the number of dedicated peers reading each published finding. The runner logs
 acknowledgement-to-observation latency for these consumers.
+
+See [fleet scoring](docs/FLEET_SCORING.md) for the operation latency and task
+admission clocks used in the result.

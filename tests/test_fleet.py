@@ -1,4 +1,5 @@
 import asyncio
+import time
 from threading import Barrier
 import unittest
 from unittest.mock import patch
@@ -138,6 +139,33 @@ class FleetTest(unittest.TestCase):
         self.assertEqual(result["checks"]["private edits"], 12)
         self.assertLess(result["operations"]["mem_get"]["p99_ns"], NS)
         self.assertLess(result["queue_p99_ns"], NS)
+
+    def test_task_admission_wait_is_separate_from_operation_latency(self):
+        plan = fixture(checks=False)
+        plan["steps"] = plan["steps"][:1]
+
+        class SlowReads(NullAdapter):
+            def execute(self, agent, operation):
+                time.sleep(.03)
+                return super().execute(agent, operation)
+
+        adapter = SlowReads()
+        adapter.org_setup([], plan["memory_seed"], plan)
+        try:
+            with patch("fleet_runner.schedule", return_value=[0, 0, 0]):
+                evidence = asyncio.run(replay(adapter, plan, fleet=2, seed=0, scenario="steady",
+                                              warmup=0, duration=.2, rate=1))
+        finally:
+            adapter.close()
+        tasks = {task["id"]: task for task in evidence["tasks"]}
+        first_completion = min(tasks["0"]["completed_ns"], tasks["1"]["completed_ns"])
+        self.assertLess(max(tasks["0"]["admitted_ns"], tasks["1"]["admitted_ns"]), first_completion)
+        self.assertGreaterEqual(tasks["2"]["admitted_ns"], first_completion)
+        for event in evidence["events"]:
+            self.assertEqual(event["scheduled_ns"], tasks[event["task"]]["admitted_ns"])
+        result = recompute(evidence)
+        self.assertGreaterEqual(result["task_admission_wait_p99_ns"], 30_000_000)
+        self.assertLess(result["operations"]["read"]["p99_ns"], 60_000_000)
 
     def test_sweep_brackets_failure_and_distinguishes_a_ceiling(self):
         tried = []
